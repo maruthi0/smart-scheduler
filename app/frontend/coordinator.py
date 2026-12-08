@@ -5,10 +5,11 @@ from datetime import date
 
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
+from ..backend import calendar_sync
 from ..backend import services
 from .auth import require_role
 from ..backend.models import (
-    COORDINATOR, PENDING, ROOM_TYPES, ChangeRequest, Course, NoOverlap, Room, Schedule,
+    COORDINATOR, PENDING, PUBLISHED, ROOM_TYPES, ChangeRequest, Course, NoOverlap, Room, Schedule,
 )
 from ..backend.services import DAYS, HOURS, ConflictError, SchedulingError, ValidationError
 
@@ -236,15 +237,25 @@ def view_schedule(schedule_id):
 @bp.post("/schedules/<int:schedule_id>/sessions/<int:session_id>/move")
 def move_session(schedule_id, session_id):
     f = request.form
-    _run(lambda: services.move_session(schedule_id, session_id, f.get("room_id"),
-                                       f.get("day"), f.get("hour")), "Session moved.")
+    moved = _run(lambda: services.move_session(schedule_id, session_id, f.get("room_id"),
+                                               f.get("day"), f.get("hour")), "Session moved.")
+    if moved and moved.schedule.status == PUBLISHED and moved.course.instructor:
+        try:
+            calendar_sync.sync_instructor(moved.course.instructor, moved.schedule)
+        except calendar_sync.CalendarSyncError as exc:
+            flash(f"Session moved, but Google Calendar sync failed: {exc}", "error")
     return redirect(url_for("coordinator.view_schedule", schedule_id=schedule_id))
 
 
 @bp.post("/schedules/<int:schedule_id>/publish")
 def publish(schedule_id):
-    _run(lambda: services.publish_schedule(schedule_id),
-         "Schedule published. Instructors can now see it.")
+    schedule = _run(lambda: services.publish_schedule(schedule_id),
+                    "Schedule published. Instructors can now see it.")
+    if schedule:
+        failures = calendar_sync.sync_connected_instructors(schedule)
+        if failures:
+            names = ", ".join(name for name, _ in failures)
+            flash(f"Schedule published, but calendar sync failed for: {names}.", "error")
     return redirect(url_for("coordinator.view_schedule", schedule_id=schedule_id))
 
 

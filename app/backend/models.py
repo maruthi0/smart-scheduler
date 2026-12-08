@@ -33,6 +33,10 @@ class User(db.Model):
 
     courses = db.relationship("Course", back_populates="instructor")
     unavailable = db.relationship("Unavailability", cascade="all, delete-orphan")
+    google_calendar = db.relationship(
+        "GoogleCalendarConnection", back_populates="instructor", uselist=False,
+        cascade="all, delete-orphan",
+    )
 
     @property
     def display_name(self):
@@ -165,6 +169,29 @@ class ScheduledSession(db.Model):
     schedule = db.relationship("Schedule", back_populates="sessions")
     course = db.relationship("Course")
     room = db.relationship("Room")
+
+
+class GoogleCalendarConnection(db.Model):
+    instructor_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    encrypted_refresh_token = db.Column(db.Text, nullable=False)
+    connected_at = db.Column(db.DateTime, default=datetime.now, nullable=False)
+
+    instructor = db.relationship("User", back_populates="google_calendar")
+    events = db.relationship(
+        "GoogleCalendarEvent", back_populates="connection", cascade="all, delete-orphan",
+    )
+
+
+class GoogleCalendarEvent(db.Model):
+    instructor_id = db.Column(
+        db.Integer, db.ForeignKey("google_calendar_connection.instructor_id"),
+        primary_key=True,
+    )
+    session_id = db.Column(db.Integer, primary_key=True)
+    schedule_id = db.Column(db.Integer, nullable=False)
+    google_event_id = db.Column(db.String(64), nullable=False, unique=True)
+
+    connection = db.relationship("GoogleCalendarConnection", back_populates="events")
 
 
 class ChangeRequest(db.Model):

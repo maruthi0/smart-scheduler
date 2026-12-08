@@ -2,7 +2,7 @@
 algorithm itself lives in scheduler.py and knows nothing about the database."""
 import secrets
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta
 
 from . import scheduler
 from .models import (
@@ -614,39 +614,3 @@ def respond_change_request(request_id, accept, response=""):
     request.response = _text(response, "Response", 1000, required=False)
     db.session.commit()
     return request
-
-
-# --- Calendar export -------------------------------------------------------
-
-def _ics_text(value):
-    return (value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
-            .replace("\r", "").replace("\n", "\\n"))
-
-
-def instructor_calendar(instructor, schedule):
-    """iCalendar (.ics) feed of the instructor's weekly sessions for the semester.
-
-    Google Calendar, Outlook and Apple Calendar can all import this file.
-    """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    until = schedule.end_date.strftime("%Y%m%dT235959")
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CS5551 Scheduler//EN",
-             "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_ics_text(schedule.semester)} teaching"]
-    for s in instructor_sessions(instructor, schedule):
-        offset = (s.day - schedule.start_date.weekday()) % 7
-        start = datetime.combine(schedule.start_date + timedelta(days=offset), time(s.hour))
-        end = start + timedelta(hours=1)
-        lines += [
-            "BEGIN:VEVENT",
-            f"UID:session-{s.id}-schedule-{schedule.id}@cs5551-scheduler",
-            f"DTSTAMP:{stamp}",
-            f"DTSTART:{start:%Y%m%dT%H%M%S}",
-            f"DTEND:{end:%Y%m%dT%H%M%S}",
-            f"RRULE:FREQ=WEEKLY;UNTIL={until}",
-            f"SUMMARY:{_ics_text(s.course.code)} {s.kind.title()}",
-            f"LOCATION:{_ics_text(s.room.name)}",
-            f"DESCRIPTION:{_ics_text(s.course.title)}",
-            "END:VEVENT",
-        ]
-    lines.append("END:VCALENDAR")
-    return "\r\n".join(lines) + "\r\n"

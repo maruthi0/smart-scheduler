@@ -9,6 +9,8 @@ gunicorn==23.0.0           # production web server (Linux hosting, e.g. Render)
 
 # Frontend (forms + CSRF protection)
 Flask-WTF==1.3.0
+cryptography==51.0.1
+tzdata==2026.6
 
 # Tests
 pytest==9.1.1

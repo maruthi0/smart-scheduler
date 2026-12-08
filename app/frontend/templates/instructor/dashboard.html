@@ -35,12 +35,24 @@
 {% include "_workload.html" %}
 
 <section class="card">
+  <h2>Google Calendar</h2>
+  {% if google_calendar_connected %}
+    <p class="muted">Your teaching schedule is connected and syncs when a schedule is published or changed.</p>
+    <form method="post" action="{{ url_for('instructor.google_calendar_disconnect') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="button secondary">Disconnect Google Calendar</button>
+    </form>
+  {% else %}
+    <p class="muted">Connect Google Calendar to add your schedule and keep it updated when coordinators publish changes.</p>
+    <a class="button secondary" href="{{ url_for('instructor.google_calendar_connect') }}">Connect Google Calendar</a>
+  {% endif %}
+</section>
+
+<section class="card">
   {% if schedule %}
     <div class="row">
       <h2>My teaching schedule · {{ schedule.semester }}</h2>
-      <a class="button secondary" href="{{ url_for('instructor.calendar') }}">Add to my calendar (.ics)</a>
     </div>
-    <p class="muted">Download the .ics file and import it into Google Calendar (Settings → Import), Outlook or Apple Calendar.</p>
     <ul class="plain">
       {% for s in sessions %}
         <li><span><strong class="mono">{{ days[s.day] }} {{ '%02d:00' % s.hour }}</strong>&ensp;{{ s.course.code }} {{ s.kind }}</span><span class="muted">{{ s.room.name }}</span></li>

@@ -3,7 +3,7 @@
 A university course-scheduling web app for the CS 5551 team project (Project 2: Event Scheduling App).
 
 - **Coordinators** manage rooms, courses and "no-overlap" rules. They **generate a semester timetable automatically**, adjust it, publish it, and answer instructors' change requests.
-- **Instructors** submit teaching preferences (midterms, final exam, venue, days, time of day) for the courses and hours the coordinators assign them. They see each instructor's hour limit, assigned hours and hours left, and mark the times they cannot teach. They view the published timetable read-only, request changes, and export their schedule to Google Calendar, Outlook or Apple Calendar (.ics).
+- **Instructors** submit teaching preferences (midterms, final exam, venue, days, time of day) for the courses and hours the coordinators assign them. They see each instructor's hour limit, assigned hours and hours left, and mark the times they cannot teach. They view the published timetable read-only, request changes, and connect Google Calendar to synchronize their teaching events.
 - The generator **always satisfies the hard constraints** (room capacity and type, no double-booking, no-overlap rules). It **satisfies as many soft constraints (preferences) as it can** and lists the ones it could not meet.
 
 ## Run it
@@ -73,9 +73,11 @@ app/
   frontend/         what the user sees (no business rules)
     auth.py         login / role checks
     coordinator.py  coordinator pages
-    instructor.py   instructor pages + .ics export
+    instructor.py   instructor pages + Google Calendar OAuth
     templates/      Jinja HTML templates
     static/         CSS
+  backend/
+    calendar_sync.py OAuth token handling and Google Calendar event sync
 tests/              unit + integration tests
 .env.example        template for .env (the real .env is git-ignored)
 docs/
@@ -95,8 +97,31 @@ All settings come from environment variables. `run.py` loads them from `.env`. C
 | `DATABASE_URL` | no | Database connection string, e.g. `postgresql://scheduler:PASSWORD@localhost:5432/scheduler` | SQLite file `instance/scheduler.db` |
 | `DEMO_PASSWORD` | no | Password of the seeded demo accounts | `password` |
 | `SESSION_COOKIE_SECURE` | no | `1` when served over HTTPS | `0` |
+| `GOOGLE_OAUTH_CLIENT_ID` | no | Google OAuth web-client ID | none |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | no | Google OAuth web-client secret | none |
+| `GOOGLE_OAUTH_REDIRECT_URI` | no | Exact authorized callback URL; required behind proxies | Flask-generated URL |
+| `GOOGLE_CALENDAR_TIMEZONE` | no | IANA timezone used for calendar event times | `America/Chicago` |
 
 All forms are protected against CSRF (Flask-WTF), the session cookie uses `SameSite=Lax`, and every response carries security headers, including a Content-Security-Policy that forbids inline scripts. Put page scripts in `app/frontend/static/app.js`.
+
+### Google Calendar connection
+
+To enable calendar synchronization, create a Google Cloud project, enable the
+Google Calendar API, configure the OAuth consent screen, and create OAuth
+credentials for a **Web application**. Register this callback URI as an
+authorized redirect URI:
+
+```text
+https://your-host/instructor/calendar/google/callback
+```
+
+For local development, use
+`http://localhost:5000/instructor/calendar/google/callback`. Put the client ID
+and secret in `.env`, and set `GOOGLE_OAUTH_REDIRECT_URI` to the exact URI
+registered in Google Cloud. Instructors connect from their dashboard. The app
+requests event access only, stores refresh tokens encrypted using `SECRET_KEY`,
+and synchronizes events when a schedule is published or a session is moved.
+Changing `SECRET_KEY` requires instructors to reconnect.
 
 ## Database
 

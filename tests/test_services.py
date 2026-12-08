@@ -559,27 +559,3 @@ def test_change_request_rules(catalog, instructor):
     with pytest.raises(ValidationError, match="Message"):
         services.create_change_request(instructor, None, "   ")
     assert schedule.status == PUBLISHED
-
-
-# --- Calendar export -------------------------------------------------------
-
-def test_instructor_calendar(published, catalog, instructor):
-    ics = services.instructor_calendar(instructor, published)
-    assert ics.startswith("BEGIN:VCALENDAR\r\n") and ics.endswith("END:VCALENDAR\r\n")
-    # smith teaches SE (2 lectures) + DB (1 lecture); ML belongs to jones
-    assert ics.count("BEGIN:VEVENT") == 3
-    assert "CS5590" not in ics
-    assert "RRULE:FREQ=WEEKLY;UNTIL=20261211T235959" in ics
-
-
-def test_calendar_text_cannot_add_lines(published, catalog, instructor):
-    catalog["db"].title = "Databases\r\nATTENDEE:evil@example.com"
-    ics = services.instructor_calendar(instructor, published)
-    assert "\r\nATTENDEE" not in ics
-
-
-def test_calendar_first_occurrence_on_correct_weekday(published, catalog, instructor):
-    s = _session(published, catalog["db"])
-    services.move_session(published.id, s.id, s.room_id, 2, 10)  # Wednesday 10:00
-    ics = services.instructor_calendar(instructor, published)
-    assert "DTSTART:20260826T100000" in ics  # semester starts Mon 24 Aug -> Wed 26 Aug

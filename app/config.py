@@ -25,6 +25,11 @@ def load_config(app, overrides=None):
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         # Password given to the demo accounts created by `flask --app run seed`.
         DEMO_PASSWORD=os.environ.get("DEMO_PASSWORD") or "password",
+        GOOGLE_OAUTH_CLIENT_ID=os.environ.get("GOOGLE_OAUTH_CLIENT_ID"),
+        GOOGLE_OAUTH_CLIENT_SECRET=os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET"),
+        GOOGLE_OAUTH_REDIRECT_URI=os.environ.get("GOOGLE_OAUTH_REDIRECT_URI"),
+        GOOGLE_CALENDAR_TIMEZONE=os.environ.get("GOOGLE_CALENDAR_TIMEZONE")
+        or "America/Chicago",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),  # logged out after 2 idle hours
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=_flag("SESSION_COOKIE_SECURE"),

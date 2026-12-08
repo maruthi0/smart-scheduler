@@ -1,8 +1,12 @@
 """Integration tests through the Flask test client (HTTP -> service -> DB)."""
 import io
+from urllib.parse import parse_qs, urlsplit
 
+from app.backend import calendar_sync
 from app.backend import services
-from app.backend.models import DEFAULT_MAX_HOURS, ChangeRequest, Course, Room, Schedule, User
+from app.backend.models import (
+    DEFAULT_MAX_HOURS, ChangeRequest, Course, GoogleCalendarConnection, Room, Schedule, User, db,
+)
 from tests.conftest import login
 
 
@@ -248,6 +252,21 @@ def test_generate_view_publish_schedule(coord_client, catalog):
     assert schedule.status == "published"
 
 
+def test_publishing_schedule_syncs_connected_google_calendars(coord_client, catalog, monkeypatch):
+    schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    synced = []
+    monkeypatch.setattr(
+        calendar_sync, "sync_connected_instructors",
+        lambda value: synced.append(value.id) or [],
+    )
+
+    response = coord_client.post(f"/coordinator/schedules/{schedule.id}/publish")
+
+    assert response.status_code == 302
+    assert schedule.status == "published"
+    assert synced == [schedule.id]
+
+
 def test_generate_shows_scheduling_error(coord_client, catalog):
     coord_client.post("/coordinator/courses", data={
         "code": "BIG", "title": "Huge", "enrollment": "900", "lecture_hours": "1",
@@ -265,6 +284,24 @@ def test_move_session_conflict_is_shown(coord_client, published, catalog):
         f"/coordinator/schedules/{published.id}/sessions/{se2.id}/move",
         data={"room_id": se2.room_id, "day": se1.day, "hour": se1.hour}, follow_redirects=True)
     assert b"already has a session" in resp.data
+
+
+def test_moving_published_session_syncs_instructor_calendar(
+        coord_client, published, catalog, monkeypatch):
+    session = next(s for s in published.sessions if s.course_id == catalog["db"].id)
+    synced = []
+    monkeypatch.setattr(
+        calendar_sync, "sync_instructor",
+        lambda instructor, schedule: synced.append((instructor.id, schedule.id)),
+    )
+
+    response = coord_client.post(
+        f"/coordinator/schedules/{published.id}/sessions/{session.id}/move",
+        data={"room_id": session.room_id, "day": 4, "hour": 17},
+    )
+
+    assert response.status_code == 302
+    assert synced == [(catalog["db"].instructor_id, published.id)]
 
 
 def test_delete_draft_schedule(coord_client, catalog):
@@ -319,8 +356,51 @@ def test_instructor_dashboard_without_schedule(instructor_client, catalog):
     assert b"CS5551" in resp.data and b"CS5590" not in resp.data
     assert b"not published a schedule yet" in resp.data
     assert b"not published" in instructor_client.get("/instructor/schedule").data
-    resp = instructor_client.get("/instructor/calendar.ics", follow_redirects=True)
-    assert b"no published schedule" in resp.data
+    assert b"Connect Google Calendar" in resp.data
+
+
+def test_google_oauth_connect_and_callback(instructor_client, app, instructor, monkeypatch):
+    app.config["GOOGLE_OAUTH_CLIENT_ID"] = "client-id"
+    app.config["GOOGLE_OAUTH_CLIENT_SECRET"] = "client-secret"
+    app.config["GOOGLE_OAUTH_REDIRECT_URI"] = "https://scheduler.example/callback"
+    exchanged = {}
+    monkeypatch.setattr(calendar_sync, "exchange_code", lambda code, uri: (
+        exchanged.update(code=code, uri=uri) or {"refresh_token": "private-token"}
+    ))
+
+    response = instructor_client.get("/instructor/calendar/google/connect")
+    query = parse_qs(urlsplit(response.headers["Location"]).query)
+
+    assert response.status_code == 302
+    assert query["access_type"] == ["offline"]
+    assert query["scope"] == [calendar_sync.CALENDAR_SCOPE]
+    callback = instructor_client.get(
+        f"/instructor/calendar/google/callback?code=approved&state={query['state'][0]}")
+
+    connection = db.session.get(GoogleCalendarConnection, instructor.id)
+    assert callback.status_code == 302
+    assert exchanged == {"code": "approved", "uri": "https://scheduler.example/callback"}
+    assert connection is not None
+    assert "private-token" not in connection.encrypted_refresh_token
+    assert calendar_sync.decrypt_refresh_token(connection.encrypted_refresh_token) == "private-token"
+
+
+def test_google_oauth_callback_rejects_invalid_state(instructor_client, instructor, monkeypatch):
+    monkeypatch.setattr(
+        calendar_sync, "exchange_code",
+        lambda *args: (_ for _ in ()).throw(AssertionError("Must not exchange invalid state")),
+    )
+
+    response = instructor_client.get(
+        "/instructor/calendar/google/callback?code=approved&state=invalid")
+
+    assert response.status_code == 302
+    assert db.session.get(GoogleCalendarConnection, instructor.id) is None
+
+
+def test_google_calendar_routes_are_instructor_only(coord_client):
+    assert coord_client.get("/instructor/calendar/google/connect").status_code == 403
+    assert coord_client.post("/instructor/calendar/google/disconnect").status_code == 403
 
 
 def test_instructor_submits_preferences(instructor_client, catalog):
@@ -363,11 +443,6 @@ def test_instructor_sends_change_request(instructor_client, published, catalog):
     assert b"Message is required" in resp.data
 
 
-def test_instructor_downloads_calendar(instructor_client, published):
-    resp = instructor_client.get("/instructor/calendar.ics")
-    assert resp.mimetype == "text/calendar"
-    assert "attachment" in resp.headers["Content-Disposition"]
-    assert b"BEGIN:VEVENT" in resp.data
 def test_error_pages_are_rendered(coord_client):
     resp = coord_client.get("/coordinator/schedules/999")
     assert resp.status_code == 404 and b"Error 404" in resp.data

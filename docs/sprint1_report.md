@@ -26,7 +26,7 @@ The project description is intentionally vague. The team resolved the ambiguitie
 | A4 | Which constraints are soft? | Instructor-preferred days, time of day (morning/afternoon) and venue type, plus spreading a course's sessions over different days. |
 | A5 | Are "lecture hours/week" preferences or requirements? | Coordinators set each course's hours and they are always honoured (they are a requirement). Instructors cannot change them. Day, time and venue are soft preferences. |
 | A6 | What happens to #midterms and final-exam information? | It is recorded and shown to coordinators. Exam scheduling is a may-have for a later sprint (US-14). |
-| A7 | How does linking to Google Calendar work? | The app exports a standard iCalendar (.ics) file with weekly recurring events, which Google Calendar, Outlook and Apple Calendar all import. Direct OAuth sync is a may-have (US-12). |
+| A7 | How does linking to Google Calendar work? | Instructors authorize Google Calendar through OAuth; the app synchronizes their teaching events when schedules are published or moved. |
 | A8 | "Instructors should not modify the schedule." | Instructors see a read-only timetable. They can file change requests, which coordinators accept or reject; only coordinators move sessions. |
 
 ---
@@ -47,8 +47,8 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 8 | Adjust schedule | As a **coordinator**, I want to move a session to another room or time and be told if that breaks a hard constraint, so that I can fine-tune the result safely. | Must | 6 | | completed | TBD |
 | 9 | Publish & view | As a **coordinator**, I want to publish a schedule so that instructors can view it, and as an **instructor** I want a read-only timetable with my sessions highlighted. | Must | 5 | | completed | TBD |
 | 10 | Change requests | As an **instructor**, I want to suggest a change to one of my sessions, and as a **coordinator** I want to accept or reject it with a reply, so that we can communicate without email. | Must | 6 | | completed | TBD |
-| 11 | Calendar export | As an **instructor**, I want to add my teaching schedule to my personal calendar (e.g. Google Calendar), so that I see my classes alongside my other events. | May | 4 | | completed | TBD |
-| 12 | Google Calendar sync | As an **instructor**, I want my Google Calendar updated automatically when the schedule changes, so that I never have an outdated copy. | May | 12 | | toDo | |
+| 11 | Calendar export | Replaced by Google Calendar OAuth synchronization (US-12). | May | 4 | | superseded | |
+| 12 | Google Calendar sync | As an **instructor**, I want my Google Calendar updated automatically when the schedule changes, so that I never have an outdated copy. | May | 12 | | implemented (requires OAuth configuration) | TBD |
 | 13 | Notifications | As an **instructor**, I want to be notified when a schedule is published or my request is answered, so that I don't have to keep checking. | May | 6 | | toDo | |
 | 14 | Exam scheduling | As a **coordinator**, I want midterm and final exam slots generated from instructors' exam preferences, so that exams don't clash. | May | 12 | | toDo | |
 | 15 | Instructor unavailability | As an **instructor**, I want to mark times I am unavailable as a hard constraint, so that I am never scheduled then. | May | 5 | | completed | TBD |
@@ -99,9 +99,9 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | **10 Change requests** | 10.1 | **Send request.** *Given* a published schedule, *when* I (an instructor) send a message about one of my sessions or a general comment, *then* it is saved as "pending" and shown in "My change requests". | completed | TBD |
 | | 10.2 | **Request rules.** *Given* no published schedule, an empty message, or a session belonging to another instructor, *when* I send, *then* the request is refused. | completed | TBD |
 | | 10.3 | **Respond.** *Given* a pending request, *when* a coordinator accepts or rejects it with an optional reply, *then* its status and reply are visible to the instructor, and it cannot be answered twice. The dashboard shows the number of pending requests. | completed | TBD |
-| **11 Calendar export** | 11.1 | **Download .ics.** *Given* a published schedule, *when* I click "Add to my calendar", *then* I download a `text/calendar` file containing only my sessions as weekly events repeating until the semester's last day. | completed | TBD |
-| | 11.2 | **Correct first date.** *Given* the semester starts on Monday 24 Aug 2026 and my session is on Wednesdays at 10:00, *then* the first event is on 26 Aug 2026 at 10:00. | completed | TBD |
-| | 11.3 | **Import into Google Calendar.** *Given* the downloaded file, *when* I import it in Google Calendar (Settings → Import & export), *then* the classes appear on the correct weekdays and times. | completed (manual) | TBD |
+| **11 Calendar export** | 11.1–11.3 | Replaced by Google Calendar OAuth synchronization (US-12); downloadable `.ics` export is no longer provided. | superseded | |
+| **12 Google Calendar sync** | 12.1 | **Connect account.** *Given* Google OAuth is configured, *when* an instructor authorizes calendar access, *then* the connection is stored with an encrypted refresh token and their current published schedule is synchronized. | implemented (live OAuth verification pending) | TBD |
+| | 12.2 | **Update on change.** *Given* an instructor has connected Google Calendar, *when* a schedule is published or one of their sessions is moved, *then* their recurring event is created or updated and events from the replaced schedule are removed. | implemented (mocked API tests) | TBD |
 | **16 Secure configuration** | 16.1 | **Secrets from the environment.** *Given* `SECRET_KEY` is not set, *when* the app starts, *then* it refuses to start and names the missing setting; *given* it is set in `.env`, *then* the app uses that value. | completed | TBD |
 | | 16.2 | **CSRF protection.** *Given* any form, *when* it is submitted without a valid CSRF token, *then* the request is rejected with HTTP 400 and nothing changes; *when* the token is present, *then* the form works as before. | completed | TBD |
 | | 16.3 | **Safe defaults.** *Given* the default settings, *then* the session cookie is `SameSite=Lax`, it is `Secure` when `SESSION_COOKIE_SECURE=1`, and debug mode is on only when `FLASK_DEBUG=1`. | completed | TBD |
@@ -136,7 +136,8 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 8 | 8.1–8.3 | `services`, `coordinator` | `move_session`, `coordinator.move_session` | TBD | completed |
 | 9 | 9.1–9.3 | `services`, `coordinator`, `instructor` | `publish_schedule`, `delete_schedule`, `published_schedule`, `instructor.schedule`, `_timetable.html` macro | TBD | completed |
 | 10 | 10.1–10.3 | `services`, `instructor`, `coordinator` | `create_change_request`, `respond_change_request`, `instructor.create_request`, `coordinator.respond` | TBD | completed |
-| 11 | 11.1–11.3 | `services`, `instructor` | `instructor_calendar`, `instructor.calendar` | TBD | completed |
+| 11 | 11.1–11.3 | Replaced by US-12 | — | — | superseded |
+| 12 | 12.1–12.2 | `calendar_sync`, `instructor`, `coordinator`, `models` | Google OAuth connect/callback, encrypted token storage, `sync_instructor`, publish/move sync hooks | TBD | implemented (requires OAuth configuration) |
 | 16 | 16.1–16.3 | `config`, `app` (factory), templates | `load_config`, `create_app` (`CSRFProtect`), `csrf_token` field in every form | TBD | completed |
 | 17 | 17.1–17.3 | `services`, `coordinator`, `instructor`, `app` (factory), `_workload.html` | `workloads`, `set_max_hours`, `coordinator.set_max_hours`, `_warn_if_over_limit`, `_add_missing_columns` | TBD | completed |
 | 15 | 15.1–15.2 | `scheduler`, `services`, `instructor`, `models` | `Timetable.hard_violations`, `check_capacity`, `save_unavailability`, `instructor.availability`, `Unavailability` | TBD | completed |
@@ -180,8 +181,9 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 10 | 10.1 | test_services.py, test_routes.py | `test_change_request_flow`, `test_change_request_rejected`, `test_instructor_sends_change_request` | Request → "pending" | pass | TBD |
 | 10 | 10.2 | test_services.py, test_routes.py | `test_change_request_rules`, `test_instructor_sends_change_request` | No schedule / other's session / blank → refused | pass | TBD |
 | 10 | 10.3 | test_services.py, test_routes.py | `test_change_request_flow`, `test_coordinator_responds_to_request` | Accept/reject with reply; second answer refused; "1 change request waiting" | pass | TBD |
-| 11 | 11.1 | test_services.py, test_routes.py | `test_instructor_calendar`, `test_instructor_downloads_calendar` | 3 own sessions → 3 VEVENTs, weekly RRULE, other's course absent | pass | TBD |
-| 11 | 11.2 | test_services.py | `test_calendar_first_occurrence_on_correct_weekday` | Start Mon 24 Aug, Wed 10:00 → `DTSTART:20260826T100000` | pass | TBD |
+| 11 | 11.1–11.3 | Replaced by US-12 | — | — | `.ics` download was replaced by OAuth sync | superseded | |
+| 12 | 12.1 | test_routes.py, test_calendar_sync.py | `test_google_oauth_connect_and_callback`, `test_google_oauth_callback_rejects_invalid_state`, `test_refresh_tokens_are_encrypted_and_reversible`, `test_disconnect_removes_events_and_revokes_refresh_token` | OAuth state verified; refresh token encrypted at rest; disconnect removes events and revokes access | pass | TBD |
+| 12 | 12.2 | test_calendar_sync.py, test_routes.py | `test_sync_creates_updates_and_removes_google_events`, `test_publishing_schedule_syncs_connected_google_calendars`, `test_moving_published_session_syncs_instructor_calendar` | Publish/move synchronizes only own recurring events; stale entries removed | pass (mocked API) | TBD |
 | 16 | 16.1 | test_security.py | `test_app_refuses_to_start_without_secret_key`, `test_settings_are_read_from_environment`, `test_demo_accounts_use_password_from_config` | Missing `SECRET_KEY` → `RuntimeError`; values from the environment → app config | pass | TBD |
 | 16 | 16.2 | test_security.py | `test_post_without_csrf_token_is_rejected`, `test_post_with_csrf_token_is_accepted` | Login POST without token → 400; with token → 302 | pass | TBD |
 | 16 | 16.3 | test_security.py | `test_settings_are_read_from_environment` | `SESSION_COOKIE_SECURE=1` → Secure cookie; SameSite is Lax | pass | TBD |
@@ -203,7 +205,7 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 6, 7 | 6.1, 7.3 | Run `flask --app run seed`, log in as `coord`, generate "Fall 2026" | Timetable grid shows 19 sessions; CS5590 shows ⚠ "Mon is not a preferred day" (3 lectures but only 2 preferred days) | TBD | TBD |
 | 8 | 8.2 | On the schedule page, move a lecture into the room/slot of another session | Red message "… is already booked at …"; the grid is unchanged | TBD | TBD |
 | 9 | 9.2 | Publish, then log in as `smith` → Timetable | Smith's sessions outlined in green; no Move/Publish buttons | TBD | TBD |
-| 11 | 11.3 | As `smith`, download .ics and import it into Google Calendar | Weekly CS5551/CS5520 events on the correct weekdays and times until 11 Dec 2026 | TBD | TBD |
+| 12 | 12.1–12.2 | Configure Google OAuth credentials, connect as `smith`, then publish and move a schedule session | Events appear in Google Calendar with the configured timezone and reflect schedule changes | pending credentials | TBD |
 | — | UI | Open each page at 375 px width (phone) | No horizontal page scroll except inside the timetable | TBD | TBD |
 
 ### Summary of other automated tests (not tied to an AC)
@@ -213,7 +215,7 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 1 | `seed` command on a non-empty DB | Non-zero exit, data untouched | test_seed.py | `test_seed_refuses_non_empty_database` | pass |
 | 2 | Any single session | Placed within 08:00–17:00 | test_scheduler.py | `test_slot_range` | pass |
 
-**Totals:** 98 automated tests, all passing. Statement coverage is 98% (`pytest --cov=app`). CI runs on every push via GitHub Actions (Python 3.11–3.13 on SQLite, and on PostgreSQL 18, the production database).
+**Totals:** 188 automated tests, all passing. Statement coverage is 92% (`pytest --cov=app`). CI runs on every push via GitHub Actions (Python 3.11–3.13 on SQLite, and on PostgreSQL 18, the production database).
 
 ---
 

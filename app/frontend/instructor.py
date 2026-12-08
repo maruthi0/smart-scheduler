@@ -1,9 +1,16 @@
 """Instructor pages: preferences, read-only timetable, change requests, calendar."""
-from flask import Blueprint, Response, flash, g, redirect, render_template, request, url_for
+import secrets
 
+from flask import (
+    Blueprint, current_app, flash, g, redirect, render_template, request, session, url_for,
+)
+
+from ..backend import calendar_sync
 from ..backend import services
 from .auth import require_role
-from ..backend.models import INSTRUCTOR, PERIODS, ROOM_TYPES, ChangeRequest, Course
+from ..backend.models import (
+    INSTRUCTOR, PERIODS, ROOM_TYPES, ChangeRequest, Course, GoogleCalendarConnection, db,
+)
 from ..backend.services import DAYS, HOURS, ValidationError
 
 bp = Blueprint("instructor", __name__, url_prefix="/instructor")
@@ -26,6 +33,7 @@ def dashboard():
         my_requests=ChangeRequest.query.filter_by(instructor_id=g.user.id)
                                        .order_by(ChangeRequest.created_at.desc()).all(),
         days=DAYS,
+        google_calendar_connected=g.user.google_calendar is not None,
     )
 
 
@@ -85,14 +93,66 @@ def create_request():
     return redirect(url_for("instructor.dashboard"))
 
 
-@bp.get("/calendar.ics")
-def calendar():
-    published = services.published_schedule()
-    if published is None:
-        flash("There is no published schedule yet.", "error")
+def _google_redirect_uri():
+    return (current_app.config.get("GOOGLE_OAUTH_REDIRECT_URI")
+            or url_for("instructor.google_calendar_callback", _external=True))
+
+
+@bp.get("/calendar/google/connect")
+def google_calendar_connect():
+    if not calendar_sync.is_configured():
+        flash("Google Calendar is not configured. Contact the administrator.", "error")
         return redirect(url_for("instructor.dashboard"))
-    return Response(
-        services.instructor_calendar(g.user, published),
-        mimetype="text/calendar",
-        headers={"Content-Disposition": "attachment; filename=teaching-schedule.ics"},
-    )
+    state = secrets.token_urlsafe(32)
+    session["google_calendar_oauth"] = {"state": state, "user_id": g.user.id}
+    return redirect(calendar_sync.authorization_url(state, _google_redirect_uri()))
+
+
+@bp.get("/calendar/google/callback")
+def google_calendar_callback():
+    flow = session.pop("google_calendar_oauth", None)
+    if (not flow or flow["user_id"] != g.user.id
+            or not secrets.compare_digest(flow["state"], request.args.get("state", ""))):
+        flash("Google authorization could not be verified. Please try connecting again.", "error")
+        return redirect(url_for("instructor.dashboard"))
+    if request.args.get("error"):
+        flash("Google Calendar connection was not completed.", "error")
+        return redirect(url_for("instructor.dashboard"))
+
+    try:
+        token = calendar_sync.exchange_code(request.args.get("code", ""), _google_redirect_uri())
+        refresh_token = token.get("refresh_token")
+        if not refresh_token:
+            connection = db.session.get(GoogleCalendarConnection, g.user.id)
+            if connection:
+                refresh_token = calendar_sync.decrypt_refresh_token(
+                    connection.encrypted_refresh_token)
+        if not refresh_token:
+            raise calendar_sync.CalendarSyncError(
+                "Google did not provide offline access. Please reconnect and approve access."
+            )
+        calendar_sync.save_connection(g.user, refresh_token)
+    except calendar_sync.CalendarSyncError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("instructor.dashboard"))
+
+    schedule = services.published_schedule()
+    if schedule:
+        try:
+            calendar_sync.sync_instructor(g.user, schedule)
+        except calendar_sync.CalendarSyncError as exc:
+            flash(f"Google Calendar connected, but sync failed: {exc}", "error")
+            return redirect(url_for("instructor.dashboard"))
+    flash("Google Calendar connected and synchronized.", "success")
+    return redirect(url_for("instructor.dashboard"))
+
+
+@bp.post("/calendar/google/disconnect")
+def google_calendar_disconnect():
+    try:
+        calendar_sync.disconnect(g.user)
+    except calendar_sync.CalendarSyncError as exc:
+        flash(str(exc), "error")
+    else:
+        flash("Google Calendar disconnected.", "success")
+    return redirect(url_for("instructor.dashboard"))
