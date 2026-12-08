@@ -13,3 +13,4 @@ Flask-WTF==1.3.0
 # Tests
 pytest==9.1.1
 pytest-cov==7.1.0
+hypothesis==6.170.34       # fuzz tests (tests/test_fuzz.py)

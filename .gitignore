@@ -12,3 +12,4 @@ project_Docs/
 !.env.example
 usernames&passwords*
 graphify-out/
+.hypothesis/

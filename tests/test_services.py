@@ -39,6 +39,28 @@ def test_register_rejects_duplicate(app, instructor):
         services.register_user("smith", "password1", COORDINATOR)
 
 
+# Found by fuzzing (tests/test_fuzz.py). SQLite stored these values, but PostgreSQL, the
+# production database, rejects text longer than its column and text containing NUL.
+
+def test_username_longer_than_its_column_is_rejected(app):
+    with pytest.raises(ValidationError, match="at most 80"):
+        services.register_user("u" * 81, "password1", INSTRUCTOR)
+    assert services.register_user("u" * 80, "password1", INSTRUCTOR).username == "u" * 80
+
+
+def test_text_with_nul_character_is_rejected(app):
+    with pytest.raises(ValidationError, match="invalid character"):
+        services.create_room("Hall\x00A", 50, "lecture_hall")
+    with pytest.raises(ValidationError, match="invalid character"):
+        services.register_user("smi\x00th", "password1", INSTRUCTOR)
+
+
+def test_course_code_length_is_checked_after_upper_casing(app):
+    with pytest.raises(ValidationError, match="at most 20"):
+        services.create_course("ß" * 20, "German", 10, 1, 0)  # "ß".upper() == "SS"
+    assert services.create_course("ß" * 10, "German", 10, 1, 0).code == "SS" * 10
+
+
 # --- Rooms & courses -------------------------------------------------------
 
 def test_create_room_validation(app):

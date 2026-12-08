@@ -102,7 +102,7 @@ def import_csv():
         else:
             try:
                 text = upload.stream.read().decode("utf-8-sig")
-                reader = csv.DictReader(io.StringIO(text))
+                reader = csv.DictReader(io.StringIO(text, newline=""))  # csv needs newline=""
                 missing = [column for column in required
                            if column not in (reader.fieldnames or [])]
                 if missing:
@@ -117,6 +117,8 @@ def import_csv():
                 imported = importer(rows)
             except UnicodeDecodeError:
                 flash("CSV files must use UTF-8 encoding.", "error")
+            except csv.Error as e:
+                flash(f"This is not a valid CSV file ({e}).", "error")
             except ValidationError as e:
                 flash(str(e), "error")
             else:

@@ -150,6 +150,28 @@ def test_coordinator_import_rejects_missing_csv_columns(coord_client):
     assert Room.query.count() == 0
 
 
+# Found by fuzzing (tests/test_fuzz.py): these uploads used to crash with a 500 error.
+
+def test_coordinator_imports_csv_with_old_mac_line_endings(coord_client):
+    response = coord_client.post("/coordinator/import", data={
+        "import_type": "rooms",
+        "file": (io.BytesIO(b"name,capacity,room_type\rHall CR,80,lecture_hall\r"), "rooms.csv"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert b"Imported 1 rooms" in response.data
+    assert Room.query.filter_by(name="Hall CR").one().capacity == 80
+
+
+def test_coordinator_import_reports_malformed_csv(coord_client):
+    huge_field = b'"' + b"x" * 200_000 + b'"'  # longer than the csv module's field limit
+    response = coord_client.post("/coordinator/import", data={
+        "import_type": "rooms",
+        "file": (io.BytesIO(b"name,capacity,room_type\n" + huge_field + b",1,lab\n"), "rooms.csv"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert response.status_code == 200
+    assert b"not a valid CSV file" in response.data
+    assert Room.query.count() == 0
+
+
 def test_coordinator_manages_courses_and_rules(coord_client, instructor):
     for code in ("CS1", "CS2"):
         coord_client.post("/coordinator/courses", data={

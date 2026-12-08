@@ -65,6 +65,8 @@ def _int(value, name, minimum=0, maximum=None):
 
 def _text(value, name, max_length, required=True):
     text = (value or "").strip()
+    if "\x00" in text:  # PostgreSQL cannot store NUL in text columns
+        raise ValidationError(f"{name} contains an invalid character.")
     if required and not text:
         raise ValidationError(f"{name} is required.")
     if len(text) > max_length:
@@ -84,7 +86,7 @@ def _date(value, name):
 # --- Users -----------------------------------------------------------------
 
 def _valid_account(username, password, role):
-    username = (username or "").strip()
+    username = _text(username, "Username", 80, required=False)  # 80 = User.username column
     if len(username) < 3:
         raise ValidationError("Username must be at least 3 characters.")
     if len(password or "") < 6:
@@ -263,7 +265,7 @@ def import_courses(rows):
     codes = set()
     courses = []
     for row in rows:
-        code = _text(row.get("code"), "Course code", 20).upper()
+        code = _text((row.get("code") or "").upper(), "Course code", 20)  # "ß".upper() is "SS"
         if code in codes:
             raise ValidationError(f"Course {code} appears more than once.")
         codes.add(code)
@@ -349,7 +351,7 @@ def _hours(lecture_hours, lab_hours):
 
 
 def create_course(code, title, enrollment, lecture_hours=3, lab_hours=0, instructor_id=None):
-    code = _text(code, "Course code", 20).upper()
+    code = _text((code or "").upper(), "Course code", 20)  # "ß".upper() is "SS"
     title = _text(title, "Course title", 120)
     enrollment = _int(enrollment, "Enrollment", 1, 2000)
     lecture_hours, lab_hours = _hours(lecture_hours, lab_hours)
