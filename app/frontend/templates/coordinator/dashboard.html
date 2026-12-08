@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Coordinator dashboard · Course Scheduler{% endblock %}
+{% block hero %}
+<div class="page-head">
+  <div>
+    <h1>Coordinator dashboard</h1>
+    <p class="muted">Generate, review and publish semester schedules.</p>
+  </div>
+  <dl class="stats">
+    <div><dt>Schedules</dt><dd>{{ schedules|length }}</dd></div>
+    <div{% if pending %} class="attention"{% endif %}><dt>Requests waiting</dt><dd>{{ pending }}</dd></div>
+  </dl>
+</div>
+{% endblock %}
+{% block content %}
+{% if pending %}
+  <div class="flash info"><a href="{{ url_for('coordinator.requests') }}">{{ pending }} change request{{ 's' if pending != 1 }} waiting for review</a></div>
+{% endif %}
+
+<section class="card">
+  <h2>Import data from CSV</h2>
+  <p class="muted">Use UTF-8 CSV files. Existing records with the same username, room name or course code are updated.</p>
+  <form method="post" action="{{ url_for('coordinator.import_csv') }}" enctype="multipart/form-data" class="row-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Data type
+      <select name="import_type" required>
+        <option value="instructors">Instructors</option>
+        <option value="rooms">Rooms</option>
+        <option value="courses">Courses</option>
+      </select>
+    </label>
+    <label>CSV file <input type="file" name="file" accept=".csv,text/csv" required></label>
+    <button type="submit" class="button">Import CSV</button>
+  </form>
+  <p class="muted">Columns: instructors <code>username,password,full_name,max_hours</code>;
+    rooms <code>name,capacity,room_type</code>;
+    courses <code>code,title,enrollment,lecture_hours,lab_hours,instructor_username</code>.</p>
+</section>
+
+<section class="card">
+  <h2>Generate a semester schedule</h2>
+  <form method="post" action="{{ url_for('coordinator.generate') }}" class="row-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Semester <input name="semester" required placeholder="Fall 2026"></label>
+    <label>First day <input type="date" name="start_date" required value="{{ today.isoformat() }}"></label>
+    <label>Last day <input type="date" name="end_date" required></label>
+    <button type="submit" class="button">Generate</button>
+  </form>
+  {% if schedules %}
+    <h3>Schedules</h3>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Semester</th><th>Dates</th><th>Status</th><th class="num">Unmet preferences</th><th>Created</th></tr></thead>
+      <tbody>
+      {% for s in schedules %}
+        <tr>
+          <td><a href="{{ url_for('coordinator.view_schedule', schedule_id=s.id) }}">{{ s.semester }}</a></td>
+          <td class="mono">{{ s.start_date }} → {{ s.end_date }}</td>
+          <td><span class="badge {{ s.status }}">{{ s.status }}</span></td>
+          <td class="num">{{ s.soft_penalty }}</td>
+          <td class="mono muted">{{ s.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% else %}
+    <p class="muted empty-note">No schedules yet. Set up rooms and courses, then generate the first schedule.</p>
+  {% endif %}
+</section>
+{% endblock %}

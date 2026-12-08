@@ -1,7 +1,7 @@
 """Unit tests for the timetabling algorithm (no database or Flask involved)."""
 import pytest
 
-from app.scheduler import (
+from app.backend.scheduler import (
     HOURS, Placement, Problem, RoomSpec, SchedulingError, SessionSpec, Timetable, generate,
     room_suits,
 )
@@ -34,6 +34,30 @@ def hard_ok(result, no_overlap=()):
         assert tt.hard_violations(p.session, p.room, p.day, p.hour) == [], p
         tt.add(p)
     return True
+
+
+# --- Instructor unavailability (H7) ----------------------------------------
+
+def test_unavailable_slots_are_never_used():
+    blocked = frozenset((d, h) for d in range(5) for h in HOURS if h < 15)
+    sessions = [lecture(1, i, instructor=7, unavailable=blocked) for i in range(3)]
+    result = generate(Problem([HALL], sessions))
+    assert hard_ok(result)
+    assert all(p.hour >= 15 for p in result.placements)
+
+
+def test_unavailable_slot_is_a_hard_violation():
+    session = lecture(1, instructor=7, unavailable=frozenset({(0, 9)}))
+    assert Timetable().hard_violations(session, HALL, 1, 9) == []
+    reasons = Timetable().hard_violations(session, HALL, 0, 9)
+    assert reasons == ["The instructor of C1 is unavailable at Mon 09:00"]
+
+
+def test_too_little_availability_fails_fast():
+    blocked = frozenset((d, h) for d in range(5) for h in HOURS if (d, h) != (0, 8))
+    sessions = [lecture(1, i, instructor=7, unavailable=blocked) for i in range(2)]
+    with pytest.raises(SchedulingError, match="only 1 available time slots"):
+        generate(Problem([HALL], sessions))
 
 
 # --- Static room suitability (H1, H2) --------------------------------------
@@ -71,6 +95,12 @@ def test_labs_go_to_lab_rooms():
     assert rooms == {"lab": LAB, "lecture": HALL}
 
 
+def test_lecture_in_lab_room_is_rejected():
+    reasons = Timetable().hard_violations(lecture(1), LAB, 0, 8)
+
+    assert reasons == ["Lectures cannot be held in a lab room"]
+
+
 def test_room_never_double_booked():
     # 1 room, 50 weekly slots, 50 sessions -> every slot used exactly once
     sessions = [lecture(c) for c in range(50)]
@@ -101,6 +131,20 @@ def test_no_overlap_rule_is_respected():
     assert hard_ok(result, rule)
 
 
+def test_no_overlap_group_is_respected():
+    rules = {
+        frozenset((1, 2)),
+        frozenset((1, 3)),
+        frozenset((2, 3)),
+    }
+    sessions = [lecture(course_id) for course_id in (1, 2, 3)]
+
+    result = generate(Problem([HALL, SMALL, THEATER], sessions, rules))
+
+    assert len({(p.day, p.hour) for p in result.placements}) == 3
+    assert hard_ok(result, rules)
+
+
 def test_no_suitable_room_raises_clear_error():
     with pytest.raises(SchedulingError, match="at least 500 seats"):
         generate(Problem([HALL], [lecture(1, enrollment=500)]))
@@ -112,6 +156,13 @@ def test_overloaded_instructor_fails_fast():
     # One instructor, 51 sessions, only 50 weekly slots.
     sessions = [lecture(c, instructor=1) for c in range(51)]
     with pytest.raises(SchedulingError, match="51 weekly sessions"):
+        generate(Problem([HALL, SMALL], sessions))
+
+
+def test_too_many_sessions_for_one_course_fails_fast():
+    sessions = [lecture(1, i) for i in range(51)]
+
+    with pytest.raises(SchedulingError, match="only has 50 time slots"):
         generate(Problem([HALL, SMALL], sessions))
 
 

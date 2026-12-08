@@ -1,5 +1,8 @@
 """Integration tests through the Flask test client (HTTP -> service -> DB)."""
-from app.models import ChangeRequest, Course, Room, Schedule
+import io
+
+from app.backend import services
+from app.backend.models import DEFAULT_MAX_HOURS, ChangeRequest, Course, Room, Schedule, User
 from tests.conftest import login
 
 
@@ -9,26 +12,12 @@ def test_home_redirects_to_login(client):
     assert "/login" in client.get("/").headers["Location"]
 
 
-def test_register_instructor(client, app):
-    resp = client.post("/register", data={"username": "amy", "password": "secret123",
-                                          "full_name": "Dr. Amy", "role": "instructor"},
-                       follow_redirects=True)
-    assert b"My courses" in resp.data
-
-
-def test_register_coordinator_requires_code(client, app):
-    data = {"username": "boss", "password": "secret123", "role": "coordinator"}
-    resp = client.post("/register", data={**data, "coordinator_code": "wrong"})
-    assert b"Invalid coordinator access code" in resp.data
-    resp = client.post("/register", data={**data, "coordinator_code": "letmein"},
-                       follow_redirects=True)
-    assert b"Generate a semester schedule" in resp.data
-
-
-def test_register_shows_validation_error(client, app):
-    resp = client.post("/register", data={"username": "a", "password": "secret123",
-                                          "role": "instructor"})
-    assert b"at least 3 characters" in resp.data
+def test_registration_is_removed(client, app):
+    assert client.get("/register").status_code == 404
+    data = {"username": "amy", "password": "secret123", "role": "coordinator"}
+    assert client.post("/register", data=data).status_code == 404
+    assert User.query.count() == 0
+    assert b"Register" not in client.get("/login").data
 
 
 def test_bad_login(client, instructor):
@@ -43,11 +32,75 @@ def test_logout(instructor_client):
 
 def test_instructor_cannot_access_coordinator_pages(instructor_client):
     assert instructor_client.get("/coordinator/").status_code == 403
+    assert instructor_client.get("/coordinator/rooms").status_code == 403
+    assert instructor_client.get("/coordinator/courses").status_code == 403
+    assert instructor_client.get("/coordinator/workload").status_code == 403
     assert instructor_client.post("/coordinator/rooms", data={}).status_code == 403
+
+
+def test_instructor_cannot_set_course_or_instructor(instructor_client, catalog, instructor):
+    course = catalog["ml"]
+    before = (course.lecture_hours, course.lab_hours, course.instructor_id)
+    assert instructor_client.post(f"/coordinator/courses/{course.id}/hours", data={
+        "lecture_hours": "9", "lab_hours": "0"}).status_code == 403
+    assert instructor_client.post(f"/coordinator/courses/{course.id}/instructor", data={
+        "instructor_id": str(instructor.id)}).status_code == 403
+    assert (course.lecture_hours, course.lab_hours, course.instructor_id) == before
 
 
 def test_coordinator_cannot_access_instructor_pages(coord_client):
     assert coord_client.get("/instructor/").status_code == 403
+
+
+def test_coordinator_password_management_has_own_page(coord_client, instructor):
+    dashboard = coord_client.get("/coordinator/")
+    assert b"Passwords" in dashboard.data
+    assert b"Reset password" not in dashboard.data
+    assert b"Reset a forgotten password" not in dashboard.data
+
+    passwords = coord_client.get("/coordinator/passwords")
+    assert passwords.status_code == 200
+    assert b"Account passwords" in passwords.data
+    assert b"Reset password" in passwords.data
+
+
+def test_instructor_cannot_access_password_management(instructor_client):
+    assert instructor_client.get("/coordinator/passwords").status_code == 403
+
+
+def test_coordinator_management_pages_are_separate(coord_client, catalog):
+    dashboard = coord_client.get("/coordinator/")
+    assert b"Generate a semester schedule" in dashboard.data
+    assert b"Room list" not in dashboard.data
+    assert b"Courses &amp; rules" in dashboard.data
+    assert b"Instructor workload" in dashboard.data
+
+    rooms = coord_client.get("/coordinator/rooms")
+    assert rooms.status_code == 200 and b"Hall A" in rooms.data
+    assert b"CS5551" not in rooms.data
+
+    courses = coord_client.get("/coordinator/courses")
+    assert courses.status_code == 200
+    assert b"CS5551" in courses.data and b"No-overlap rules" in courses.data
+
+    workload = coord_client.get("/coordinator/workload")
+    assert workload.status_code == 200 and b"Can work" in workload.data
+    assert b"CS5551" not in workload.data
+
+
+def test_management_actions_return_to_their_page(coord_client, catalog, instructor):
+    room_response = coord_client.post("/coordinator/rooms", data={
+        "name": "Hall C", "capacity": "40", "room_type": "lecture_hall"})
+    assert room_response.headers["Location"].endswith("/coordinator/rooms")
+
+    course_response = coord_client.post("/coordinator/courses", data={
+        "code": "CS5000", "title": "New Course", "enrollment": "25",
+        "lecture_hours": "2", "lab_hours": "0", "instructor_id": str(instructor.id)})
+    assert course_response.headers["Location"].endswith("/coordinator/courses")
+
+    workload_response = coord_client.post(
+        f"/coordinator/instructors/{instructor.id}/max-hours", data={"max_hours": "20"})
+    assert workload_response.headers["Location"].endswith("/coordinator/workload")
 
 
 def test_anonymous_redirected(client):
@@ -69,6 +122,34 @@ def test_coordinator_manages_rooms(coord_client):
     assert Room.query.count() == 0
 
 
+def test_coordinator_imports_rooms_from_csv(coord_client):
+    response = coord_client.post("/coordinator/import", data={
+        "import_type": "rooms",
+        "file": (io.BytesIO(b"name,capacity,room_type\nHall CSV,80,lecture_hall\n"),
+                 "rooms.csv"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+
+    assert response.status_code == 200
+    assert b"Imported 1 rooms" in response.data
+    assert Room.query.filter_by(name="Hall CSV").one().capacity == 80
+
+
+def test_instructor_cannot_import_csv(instructor_client):
+    response = instructor_client.get("/coordinator/import")
+
+    assert response.status_code == 403
+
+
+def test_coordinator_import_rejects_missing_csv_columns(coord_client):
+    response = coord_client.post("/coordinator/import", data={
+        "import_type": "rooms",
+        "file": (io.BytesIO(b"name,capacity\nHall CSV,80\n"), "rooms.csv"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+
+    assert b"room_type" in response.data
+    assert Room.query.count() == 0
+
+
 def test_coordinator_manages_courses_and_rules(coord_client, instructor):
     for code in ("CS1", "CS2"):
         coord_client.post("/coordinator/courses", data={
@@ -82,6 +163,76 @@ def test_coordinator_manages_courses_and_rules(coord_client, instructor):
     assert a.instructor is None
     coord_client.post(f"/coordinator/courses/{b.id}/delete")
     assert Course.query.count() == 1
+
+
+def test_coordinator_edits_course_hours(coord_client, catalog):
+    url = f"/coordinator/courses/{catalog['se'].id}/hours"
+    resp = coord_client.post(url, data={"lecture_hours": "4", "lab_hours": "1"},
+                             follow_redirects=True)
+    assert b"Hours updated" in resp.data
+    assert (catalog["se"].lecture_hours, catalog["se"].lab_hours) == (4, 1)
+    resp = coord_client.post(url, data={"lecture_hours": "0", "lab_hours": "0"},
+                             follow_redirects=True)
+    assert b"at least one lecture or lab hour" in resp.data
+
+
+def test_coordinator_sets_hour_limit(coord_client, catalog, instructor):
+    url = f"/coordinator/instructors/{instructor.id}/max-hours"
+    resp = coord_client.post(url, data={"max_hours": "2"}, follow_redirects=True)
+    assert b"Hour limit updated" in resp.data
+    assert b"over by 1" in resp.data  # smith is assigned 3 hours
+    resp = coord_client.post(url, data={"max_hours": "61"}, follow_redirects=True)
+    assert b"Hour limit must be between" in resp.data
+    assert instructor.max_hours == 2
+
+
+def test_coordinator_warned_when_changes_exceed_limit(coord_client, catalog, instructor):
+    instructor.max_hours = 3  # smith is assigned exactly 3 hours
+    page = coord_client.get("/coordinator/workload")
+    assert b"Dr. Smith" in page.data and b"Hours left" in page.data
+    resp = coord_client.post(f"/coordinator/courses/{catalog['se'].id}/hours",
+                             data={"lecture_hours": "3", "lab_hours": "0"}, follow_redirects=True)
+    assert b"Hours updated" in resp.data and b"over their limit by 1" in resp.data
+    resp = coord_client.post(f"/coordinator/courses/{catalog['ml'].id}/instructor",
+                             data={"instructor_id": str(instructor.id)}, follow_redirects=True)
+    assert b"over their limit by 4" in resp.data  # the save itself still goes through
+    assert catalog["ml"].instructor == instructor
+
+
+def test_no_limit_warning_within_limit_or_on_failure(coord_client, catalog):
+    url = f"/coordinator/courses/{catalog['se'].id}/hours"
+    resp = coord_client.post(url, data={"lecture_hours": "3", "lab_hours": "0"},
+                             follow_redirects=True)
+    assert b"over their limit" not in resp.data
+    resp = coord_client.post(url, data={"lecture_hours": "0", "lab_hours": "0"},
+                             follow_redirects=True)
+    assert b"over their limit" not in resp.data
+
+
+def test_instructor_saves_availability(instructor_client, instructor):
+    url = "/instructor/availability"
+    assert b'value="0-8"' in instructor_client.get(url).data
+    resp = instructor_client.post(url, data={"unavailable": ["0-8", "4-17"]},
+                                  follow_redirects=True)
+    assert b"availability was saved" in resp.data
+    assert instructor.blocked_slots == {(0, 8), (4, 17)}
+    assert resp.data.count(b"checked") == 2
+    resp = instructor_client.post(url, data={"unavailable": ["9-9"]}, follow_redirects=True)
+    assert b"Day must be between" in resp.data
+    assert instructor.blocked_slots == {(0, 8), (4, 17)}
+
+
+def test_coordinator_cannot_use_availability_page(coord_client):
+    assert coord_client.get("/instructor/availability").status_code == 403
+
+
+def test_instructor_sees_every_workload_but_cannot_edit(instructor_client, catalog, instructor):
+    page = instructor_client.get("/instructor/").get_data(as_text=True)
+    assert "Dr. Smith" in page and "Dr. Jones" in page and "Instructor workload" in page
+    assert 'name="max_hours"' not in page
+    assert instructor_client.post(f"/coordinator/instructors/{instructor.id}/max-hours",
+                                  data={"max_hours": "60"}).status_code == 403
+    assert instructor.max_hours == DEFAULT_MAX_HOURS
 
 
 def test_generate_view_publish_schedule(coord_client, catalog):
@@ -125,6 +276,13 @@ def test_delete_draft_schedule(coord_client, catalog):
     assert b"Schedule deleted" in resp.data
 
 
+def test_published_schedule_cannot_be_deleted(coord_client, published):
+    resp = coord_client.post(f"/coordinator/schedules/{published.id}/delete",
+                             follow_redirects=True)
+    assert b"published schedule cannot be deleted" in resp.data
+    assert Schedule.query.filter_by(id=published.id).one().status == "published"
+
+
 def test_missing_schedule_404(coord_client):
     assert coord_client.get("/coordinator/schedules/999").status_code == 404
 
@@ -142,6 +300,18 @@ def test_coordinator_responds_to_request(client, published, catalog, coordinator
     assert b"Request rejected" in resp.data and b"Room unavailable" in resp.data
 
 
+def test_instructor_cannot_request_change_to_others_session(instructor_client, published,
+                                                            catalog):
+    other_session = next(session for session in published.sessions
+                         if session.course_id == catalog["ml"].id)
+    resp = instructor_client.post("/instructor/requests", data={
+        "session_id": other_session.id, "message": "Move this session"},
+        follow_redirects=True)
+    assert resp.status_code == 403
+    assert b"only request changes to your own sessions" in resp.data
+    assert ChangeRequest.query.count() == 0
+
+
 # --- Instructor ------------------------------------------------------------
 
 def test_instructor_dashboard_without_schedule(instructor_client, catalog):
@@ -155,9 +325,10 @@ def test_instructor_dashboard_without_schedule(instructor_client, catalog):
 
 def test_instructor_submits_preferences(instructor_client, catalog):
     url = f"/instructor/courses/{catalog['se'].id}/preferences"
-    assert instructor_client.get(url).status_code == 200
+    page = instructor_client.get(url)
+    assert page.status_code == 200 and b'name="lecture_hours"' not in page.data
     resp = instructor_client.post(url, data={
-        "lecture_hours": "3", "lab_hours": "0", "midterms": "2", "final_exam": "on",
+        "midterms": "2", "final_exam": "on",
         "venue_type": "theater", "preferred_days": ["0", "2"], "preferred_period": "morning",
     }, follow_redirects=True)
     assert b"Preferences for CS5551 saved" in resp.data
@@ -166,8 +337,8 @@ def test_instructor_submits_preferences(instructor_client, catalog):
 
 def test_instructor_preference_validation_shown(instructor_client, catalog):
     resp = instructor_client.post(f"/instructor/courses/{catalog['se'].id}/preferences",
-                                  data={"lecture_hours": "0", "lab_hours": "0"})
-    assert b"at least one lecture or lab hour" in resp.data
+                                  data={"preferred_period": "night"})
+    assert b"valid time of day" in resp.data
 
 
 def test_instructor_cannot_edit_others_preferences(instructor_client, catalog):
@@ -197,3 +368,13 @@ def test_instructor_downloads_calendar(instructor_client, published):
     assert resp.mimetype == "text/calendar"
     assert "attachment" in resp.headers["Content-Disposition"]
     assert b"BEGIN:VEVENT" in resp.data
+def test_error_pages_are_rendered(coord_client):
+    resp = coord_client.get("/coordinator/schedules/999")
+    assert resp.status_code == 404 and b"Error 404" in resp.data
+    resp = coord_client.get("/no-such-page")
+    assert resp.status_code == 404 and b"Page not found" in resp.data
+
+
+def test_forbidden_page_is_rendered(instructor_client):
+    resp = instructor_client.get("/coordinator/")
+    assert resp.status_code == 403 and b"No access" in resp.data
