@@ -9,7 +9,7 @@ least one hour, one member leading and one taking notes, and a review of the AI 
 
 | Role | Who | Job |
 |---|---|---|
-| Leader | _name_ | Walks through the code and the checklist, keeps time |
+| Leader | XtahBX | Walks through the code and the checklist, keeps time. Chosen because he knows the code well but is not its main author; Maruthi Pabbathi (main author) answers questions about the code. |
 | Note-taker | _name_ | Fills in the "Team finding" column and the bugs table as decisions are made |
 | Reviewers | _names_ | Read the code on screen, confirm or challenge each item |
 
