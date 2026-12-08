@@ -478,7 +478,7 @@ sequenceDiagram
 **Search.**
 1. `check_capacity` rejects inputs that are obviously impossible, before any search. Examples: no room is big enough, an instructor has more sessions than there are slots, or there are more lecture sessions than rooms × slots.
 2. Sessions are ordered **most-constrained first**: fewest suitable rooms, then largest enrollment.
-3. For each session, every legal (room, slot) is scored by the number of soft violations it would cause. Candidates are tried from lowest score upward, and ties go to the **smallest suitable room**, which keeps large rooms free for large classes.
+3. For each session, every legal (room, slot) is scored by the number of soft violations it would cause. Candidates are tried from lowest score upward. Ties go to the **least-busy slot**, then the **least-busy day**, so classes spread evenly over the week, and then to the **smallest suitable room**, which keeps large rooms free for large classes. *(Sprint 3 improvement: before, ties went to the earliest slot, which packed the whole week into Monday–Wednesday mornings.)*
 4. If a session has no legal placement, the solver **backtracks**. A step limit (100,000 by default) stops pathological inputs from running forever.
 
 **Pseudo-code.**
@@ -506,7 +506,8 @@ PLACE(i):
 
 CANDIDATES(s):
     options ← every (room in suitable[s], slot in the week) that breaks no hard constraint H1–H7
-    sort options by (soft violations it would cause, room size, day, hour)
+    sort options by (soft violations it would cause, sessions already in that slot,
+                     sessions already on that day, room size, day, hour)
     return options
 ```
 
@@ -537,6 +538,7 @@ The code grew from 11 user stories in Sprint 1 to 20 by Sprint 3. Each new story
 | 19 CSV import | `import_instructors`, `import_rooms`, `import_courses`; 3 CLI commands; `coordinator.import_csv` | none: the importers reuse the existing validators (`_valid_account`, `_text`, `_int`, `_hours`) | models, the solver |
 | 20 Coordinator navigation | `rooms`, `courses`, `workload`, `passwords` routes and templates | `base.html` menu; `coordinator._back(page)` gained a page argument, so each form returns to its own page | services, models, the solver |
 | UMKC demo data (Sprint 3) | none | `seed.py` data only | all application code |
+| Spread classes over the week (Sprint 3) | one regression test | the sort key inside `generate()`'s `candidates()` (slot and day load added before room size) | every constraint check, the services, the web layer |
 
 **Open for extension, closed for modification**
 

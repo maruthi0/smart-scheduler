@@ -225,6 +225,15 @@ def test_sessions_spread_over_different_days():
     assert len({p.day for p in result.placements}) == 3
 
 
+def test_unrelated_courses_spread_over_the_week():
+    # Free rooms used to fill Mon 08:00 first, packing the week into Monday mornings.
+    sessions = [lecture(c, instructor=c) for c in range(1, 6)]
+    result = generate(Problem([SMALL, HALL, THEATER], sessions))
+    assert hard_ok(result)
+    assert len({p.day for p in result.placements}) == 5
+    assert len(set(slots(result))) == 5
+
+
 def test_unmeetable_preference_is_reported_not_fatal():
     # Only Monday preferred, but three lectures -> at least two soft violations.
     sessions = [lecture(1, i, preferred_days=frozenset({0})) for i in range(3)]

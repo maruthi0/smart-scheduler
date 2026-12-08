@@ -18,7 +18,7 @@ Soft constraints (each violation adds one penalty point):
   S3  lecture is held in the instructor's preferred venue type
   S4  sessions of the same course are spread over different days
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri")
@@ -224,14 +224,19 @@ def generate(problem, max_steps=100_000):
     deepest = 0
 
     def candidates(session):
+        # Least-busy slot, then least-busy day, so equal options spread over the week
+        # instead of filling Monday 08:00 first.
+        slot_load = Counter((p.day, p.hour) for p in timetable.placements)
+        day_load = Counter(p.day for p in timetable.placements)
         options = []
         for room in suitable[session]:
             for day, hour in slots:
                 if not timetable.hard_violations(session, room, day, hour):
                     penalty = len(timetable.soft_violations(session, room, day, hour))
-                    options.append((penalty, room.capacity, day, hour, room))
-        options.sort(key=lambda o: o[:4])
-        return [Placement(session, room, day, hour) for _, _, day, hour, room in options]
+                    options.append((penalty, slot_load[(day, hour)], day_load[day],
+                                    room.capacity, day, hour, room))
+        options.sort(key=lambda o: o[:6])
+        return [Placement(session, room, day, hour) for *_, day, hour, room in options]
 
     def place(i):
         nonlocal steps, deepest
