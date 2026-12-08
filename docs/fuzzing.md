@@ -53,7 +53,7 @@ The minimal failing inputs are also kept as `@example`s in `tests/test_fuzz.py`,
 |---|---|---|
 | CI profile, before fixes | 100 per target | bugs 1, 2 and 3 found |
 | Deep run 1, before fix 4 | 5,000 per target (≈ 60,000) | 11 of 12 targets passed; **bug 4 found** in the CSV upload target |
-| Deep run 2, after all fixes | 5,000 per target (≈ 60,000) | _pending_ |
+| Deep run 2, after all fixes | 5,000 per target (60,000 in total, 5 min 14 s) | **all 12 targets passed, no failures** |
 
 **What held up.** Across all runs, the scheduler never broke a hard constraint and never lost or duplicated a session on any of the random problems; when a problem was impossible it always said why. No input could inject a line into the `.ics` file. Login never failed. Apart from the four bugs above, no form or upload produced a server error.
 
