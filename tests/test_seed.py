@@ -6,10 +6,10 @@ from app.backend.models import User
 def test_seed_command_creates_schedulable_demo(app):
     result = app.test_cli_runner().invoke(args=["seed"])
     assert "Demo data created" in result.output
-    assert User.query.count() == 4
+    assert User.query.count() == 7
 
     schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
-    assert len(schedule.sessions) == 19
+    assert len(schedule.sessions) == 46
     assert schedule.soft_penalty <= 2
 
 

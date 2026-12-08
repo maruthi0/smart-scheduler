@@ -19,7 +19,7 @@ python run.py
 
 The app will not start until `SECRET_KEY` is set in `.env` (see [Configuration](#configuration)).
 
-Open <http://127.0.0.1:5000>. After `seed`, the demo logins are `coord` (coordinator) and `smith`, `jones`, `lee` (instructors). Their password is `DEMO_PASSWORD` from `.env` (`password` by default).
+Open <http://127.0.0.1:5000>. After `seed`, the demo logins are `coord` (coordinator) and `smith`, `jones`, `lee`, `patel`, `nguyen`, `brown` (instructors). Their password is `DEMO_PASSWORD` from `.env` (`password` by default).
 
 ## Accounts
 
