@@ -524,6 +524,7 @@ This is a greedy best-first search with backtracking. It **guarantees** that eve
 | Integration | `tests/test_routes.py` | Flask test client covering HTTP → service → DB, role access (403/302), what the user sees |
 | Smoke | `tests/test_seed.py` | The demo data always produces a valid schedule |
 | Security | `tests/test_security.py` | Missing secrets stop start-up, settings come from the environment, CSRF rejects forms without a token |
+| Fuzz (property-based) | `tests/test_fuzz.py` | Hypothesis generates random and edge-case input for the validators, CSV import, slot parser, .ics export, the scheduler and every form; checks for no crash, no hard-constraint violation and nothing PostgreSQL would refuse. Results and bugs found: [fuzzing.md](fuzzing.md) |
 | CI | `.github/workflows/ci.yml` | Python 3.11–3.13 on SQLite, plus Python 3.13 on PostgreSQL 18, on every push and PR; fails if coverage drops below 85% |
 
 ## 8. Extensibility
