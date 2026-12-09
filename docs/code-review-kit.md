@@ -46,7 +46,7 @@ Measured with a script over `app/` (8 Dec 2026). Fill in the last column in the 
 | | Meaningful and valid comments | Comments explain *why* (e.g. `# "ß".upper() is "SS"`, `# PostgreSQL cannot store NUL`). But **88 public functions have no docstring**, and **no function documents its pre- and post-conditions**. | |
 | | Consistent style of code blocks | Python uses indentation, not braces. Style is uniform (4 spaces, no tabs found). | |
 | | Consistent indentation | 0 tab characters in `app/`. 2 lines over 100 characters (`app/__init__.py:51`, `services.py:9`). No linter (e.g. `ruff`) runs in CI to keep it that way. | |
-| **Design principles** | Good class abstraction and interface | `Timetable` is a good abstraction (add/remove, two queries, internal indexes hidden). The models are mostly data with a few properties. `services.py` is a **650-line module of functions** with no classes: easy to call, but it mixes accounts, catalog, scheduling, requests and calendar export. | |
+| **Design principles** | Good class abstraction and interface | `Timetable` is a good abstraction (add/remove, two queries, internal indexes hidden). The models are mostly data with a few properties. `services.py` is an **825-line module of functions** with no classes: easy to call, but it mixes accounts, catalog, scheduling, exams, requests, notifications and calendar export. | |
 | | Appropriate visibility | Private helpers use `_`. Only the fuzz tests call private functions (`services._int`, `services._text`), which is acceptable for tests. `Timetable._by_slot` and `_by_course` are private. | |
 | | Design by contract | Pre-conditions are **checked**, not stated: every public service function validates its inputs and raises `ValidationError`, `NotFoundError` or `PermissionDenied`. But no docstring states the contract, and there are no `assert`s for post-conditions. Example post-condition worth stating: `generate()` returns every session exactly once and breaks no hard constraint (this is now checked by the fuzz tests). | |
 | | Design patterns followed | Application Factory (`create_app`), Service Layer (`services.py`), Strategy-ready solver (`generate(problem) → Result`), Data Transfer Objects (frozen dataclasses), Template Method via Jinja template inheritance (`base.html`), exception translation (`errors.py`). | |
@@ -66,7 +66,7 @@ Measured with a script over `app/` (8 Dec 2026). Fill in the last column in the 
 
 | Buggy code snippet | What is the bug? | Why it is a bug | Status |
 |---|---|---|---|
-| `app/__init__.py`, `read_csv`:<br>`with open(path, newline="", encoding="utf-8-sig") as f:`<br>`reader = csv.DictReader(f)` … no `except` | `flask import-rooms file.csv` crashes with a Python traceback on a malformed CSV (`_csv.Error: field larger than field limit`) or a non-UTF-8 file (`UnicodeDecodeError`, e.g. an Excel export in Latin-1). **Reproduced on 8 Dec 2026.** | The web upload reports these files as an error since the fuzzing fixes; the command line should do the same with a `click.ClickException`. | **Open** — good small fix for a team member, with a test like `test_load_accounts_command_reports_bad_file` |
+| `app/__init__.py`, `read_csv`:<br>`with open(path, newline="", encoding="utf-8-sig") as f:`<br>`reader = csv.DictReader(f)` … no `except` | `flask import-rooms file.csv` crashes with a Python traceback on a malformed CSV (`_csv.Error: field larger than field limit`) or a non-UTF-8 file (`UnicodeDecodeError`, e.g. an Excel export in Latin-1). **Reproduced on 8 Dec 2026.** | The web upload reports these files as an error since the fuzzing fixes; the command line should do the same with a `click.ClickException`. | **Fixed** — `read_csv` now turns both errors into a `click.ClickException`, and `load-accounts` uses `read_csv` too. Regression test: `test_services.py::test_import_command_reports_unreadable_csv` |
 | `services._valid_account`: `len(password or "") < 6` vs `PASSWORD_LENGTHS = (10, 128)` for chosen passwords | Assigned passwords (accounts file, CSV import) need 6+ characters, passwords people choose need 10–128, and assigned passwords have no maximum. | Two password policies in one app; may confuse users and graders. Assigned passwords must be changed at first login, which may justify it — the team should decide and document. | Discuss |
 | `models.CoursePreference.lecture_hours`, `lab_hours` | Columns written with defaults but never read. | Dead data: a reader may think instructors still set hours (they do not, since Sprint 2). | Discuss: remove or keep for history |
 | `services._int`: `int(value)` | Accepts `"1_000"` and non-ASCII digits (`"٣"` = 3). | Harmless but surprising; most forms send ASCII digits. | Probably keep |
@@ -98,6 +98,6 @@ Examples from this sprint's Claude Code sessions, to start the discussion (verif
 
 | # | Action | Owner | Done when |
 |---|---|---|---|
-| 1 | Fix the CLI CSV crash (`read_csv`) and add a test | | test passes in CI |
+| 1 | Fix the CLI CSV crash (`read_csv`) and add a test | done before the meeting | `test_import_command_reports_unreadable_csv` passes |
 | 2 | Decide the password policy and document it | | README updated |
 | 3 | | | |

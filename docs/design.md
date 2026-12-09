@@ -16,7 +16,8 @@ flowchart TB
     subgraph Frontend["app/frontend (Flask blueprints + Jinja templates + CSS)"]
         AUTH["auth.py<br/>login · roles"]
         COORD["coordinator.py<br/>rooms · courses · rules · schedules · requests"]
-        INST["instructor.py<br/>preferences · timetable · requests · .ics export"]
+        INST["instructor.py<br/>preferences · timetable · requests · exams · notifications · .ics"]
+        FEEDS["feeds.py<br/>calendar subscription (secret link, no login)"]
     end
     subgraph Backend["app/backend (business logic + data)"]
         SVC["services.py<br/>validation · permissions · persistence"]
@@ -29,7 +30,9 @@ flowchart TB
     Instructor((Instructor)) --> INST
     Coordinator --> AUTH
     Instructor --> AUTH
+    CalApp((Calendar app)) --> FEEDS
     AUTH --> SVC
+    FEEDS --> SVC
     COORD --> SVC
     INST --> SVC
     SVC --> ALG
@@ -72,11 +75,11 @@ flowchart TB
 
 ## 2. Class Diagram
 
-The production code has 22 classes in three groups. Together, the three diagrams below show every class, attribute and method in `app/`. Python modules made only of functions (the service layer, the web blueprints, the app factory) are drawn as classes with a stereotype (`<<module>>`, `<<blueprint>>`) and their functions as operations. A leading `-` marks a private function (named with `_` in the code).
+The production code has 25 classes in three groups. Together, the three diagrams below show every class, attribute and method in `app/`. Python modules made only of functions (the service layer, the web blueprints, the app factory) are drawn as classes with a stereotype (`<<module>>`, `<<blueprint>>`) and their functions as operations. A leading `-` marks a private function (named with `_` in the code).
 
 ### 2.1 Domain model (`app/backend/models.py`)
 
-All ten classes are SQLAlchemy models (they extend `db.Model`) and map one-to-one to database tables. Methods without parameters are read-only properties.
+All twelve classes are SQLAlchemy models (they extend `db.Model`) and map one-to-one to database tables. Methods without parameters are read-only properties.
 
 ```mermaid
 classDiagram
@@ -90,6 +93,7 @@ classDiagram
         +datetime created_at
         +int max_hours
         +bool must_change_password
+        +str calendar_token
         +display_name() str
         +assigned_hours() int
         +hours_left() int
@@ -97,6 +101,7 @@ classDiagram
         +is_locked() bool
         +session_token() str
         +is_coordinator() bool
+        +unread_notifications() int
         +set_password(password)
         +check_password(password) bool
     }
@@ -171,6 +176,25 @@ classDiagram
         +str response
         +datetime created_at
     }
+    class Exam {
+        +int id
+        +int schedule_id
+        +int course_id
+        +int room_id
+        +str kind
+        +int number
+        +date date
+        +int hour
+        +int hours
+        +label() str
+    }
+    class Notification {
+        +int id
+        +int user_id
+        +str message
+        +bool read
+        +datetime created_at
+    }
 
     User "1" --> "*" Course : teaches
     User "1" *-- "*" Unavailability : marks unavailable
@@ -182,6 +206,10 @@ classDiagram
     Schedule "1" *-- "*" ChangeRequest
     ChangeRequest "*" --> "1" User : sent by
     ChangeRequest "*" --> "0..1" ScheduledSession : about
+    Schedule "1" *-- "*" Exam
+    Exam "*" --> "1" Course
+    Exam "*" --> "1" Room
+    User "1" *-- "*" Notification : receives
     note for LoginAttempt "Keyed by username (no link to User), so unknown usernames are throttled too"
 ```
 
@@ -307,6 +335,12 @@ classDiagram
         +schedule()
         +create_request()
         +calendar()
+        +read_notifications()
+        +reset_calendar_link()
+    }
+    class feeds {
+        <<blueprint>>
+        +calendar(token)
     }
     class errors {
         <<module>>
@@ -327,7 +361,11 @@ classDiagram
         +move_session() / publish_schedule() / delete_schedule() / published_schedule()
         +instructor_sessions() / timetable_grid()
         +create_change_request() / respond_change_request()
-        +instructor_calendar()
+        +instructor_exams() / finals_week()
+        +notifications() / mark_notifications_read()
+        +instructor_calendar() / calendar_token() / calendar_owner()
+        -_schedule_midterms() / _schedule_finals() / _class_meetings() / _exam_plan()
+        -_schedule_courses() / _first_date() / _notify()
         -_int() / _text() / _date() / _hours() / _valid_account()
         -_room_spec() / _session_spec() / _no_overlap_pairs() / _placement() / _timetable() / _ics_text()
     }
@@ -369,7 +407,9 @@ classDiagram
     app_factory ..> auth : registers
     app_factory ..> coordinator : registers
     app_factory ..> instructor : registers
+    app_factory ..> feeds : registers
     app_factory ..> errors : registers
+    feeds ..> services
     auth ..> services
     coordinator ..> services
     instructor ..> services
@@ -405,12 +445,18 @@ flowchart LR
         U10([Send change request])
         U11([Answer change request])
         U12([Export calendar .ics])
+        U13([Subscribe to calendar link])
+        U14([Read notifications])
+        U15([Schedule midterms and finals])
         HC([Check hard constraints])
     end
     C --- U1 & U2 & U3 & U4 & U6 & U7 & U8 & U11
-    I --- U1 & U5 & U9 & U10 & U12
+    I --- U1 & U5 & U9 & U10 & U12 & U13 & U14
     U12 -.-> G
+    G -. refreshes .-> U13
     U6 -. include .-> HC
+    U6 -. include .-> U15
+    U15 -. include .-> HC
     U7 -. include .-> HC
 ```
 
@@ -437,7 +483,11 @@ sequenceDiagram
         A->>A: backtracking search (most-constrained first,<br/>least soft penalty first)
         A-->>S: Result(placements, soft_violations)
         S->>DB: INSERT Schedule + ScheduledSessions (draft)
-        R-->>C: timetable with ⚠ on unmet preferences
+        S->>S: midterms: one class meeting each, spread over the semester
+        S->>A: generate(finals Problem, 2-hour slots in finals week)
+        A-->>S: Result (or SchedulingError "Final exams: ...")
+        S->>DB: INSERT Exams, COMMIT (all or nothing)
+        R-->>C: timetable with ⚠ on unmet preferences, and the exam list
     end
 ```
 
@@ -515,12 +565,30 @@ This is a greedy best-first search with backtracking. It **guarantees** that eve
 
 **Complexity.** Scoring the candidates for one session costs O(rooms × slots × sessions in that slot). Without backtracking, a department-sized input (about 20 courses and 60 sessions) is solved in well under a second.
 
+### Exam scheduling (story 14)
+
+Exams come from each course's preferences (number of midterms, final exam yes/no). A course whose instructor saved no preferences gets the preference form's defaults: one midterm and a final.
+
+- **Midterms** are held in one of the course's own class meetings (its lectures, or its labs if it has no lectures). The solver lists every meeting of the semester in date order and picks meetings evenly spaced through it: midterm *k* of *n* is meeting number ⌊k·M/(n+1)⌋ of the *M* meetings. Because the class timetable already satisfies H1–H7, a midterm can never clash with anything. A move of the class moves its midterm, and if the semester has too few meetings for the midterms the coordinator gets an error naming the course.
+- **Finals** are two hours long, in the week after the last day of classes, at 08:00, 10:00, 13:00 or 15:00. They are a second `Problem` for the **same solver**: one session per course, the four start times as the "hours", and each instructor's unavailable hours mapped onto the two-hour slots they overlap. So H1–H7 hold for finals too (big enough room of the right type, no room, instructor or no-overlap clash, never when the instructor is unavailable), and instructors' preferred days and time of day are honoured where possible.
+- Generation is **all or nothing**: if the finals cannot be placed, the class schedule is not saved either, and the message says why ("Final exams: ...").
+
+```text
+SCHEDULE_EXAMS(schedule):
+    for each course in the schedule:
+        n ← preferred midterms (default 1);  M ← class meetings in the semester, in time order
+        if M ≤ n: fail "<course> meets only M times, too few for n midterms"
+        for k in 1..n: midterm k ← meeting[⌊k·M/(n+1)⌋]            -- same room and hour as the class
+    finals ← GENERATE(Problem(rooms, one session per course with a final,
+                              hours = {08, 10, 13, 15}, days = Mon–Fri of finals week))
+```
+
 ## 7. Testing Strategy
 
 | Level | File | What / technique |
 |---|---|---|
 | Unit (algorithm) | `tests/test_scheduler.py` | Every hard and soft constraint; boundary values (enrollment = capacity vs. capacity + 1, 50 sessions in 50 slots); infeasible inputs |
-| Unit (services) | `tests/test_services.py` | Validation (equivalence partitions), permissions, persistence, publishing, change requests and .ics content |
+| Unit (services) | `tests/test_services.py` | Validation (equivalence partitions), permissions, persistence, publishing, change requests, .ics content, exam scheduling (midterms in class meetings, clash-free finals, unavailable times), notifications and the calendar link |
 | Integration | `tests/test_routes.py` | Flask test client covering HTTP → service → DB, role access (403/302), what the user sees |
 | Smoke | `tests/test_seed.py` | The demo data always produces a valid schedule |
 | Security | `tests/test_security.py` | Missing secrets stop start-up, settings come from the environment, CSRF rejects forms without a token |
@@ -529,7 +597,7 @@ This is a greedy best-first search with backtracking. It **guarantees** that eve
 
 ## 8. Extensibility
 
-The code grew from 11 user stories in Sprint 1 to 20 by Sprint 3. Each new story was added mostly by **adding** code (a model, a service function, a route, a template) rather than changing existing code. The table shows what each later story touched, taken from the git history.
+The code grew from 11 user stories in Sprint 1 to all 20 by the end of Sprint 3. Each new story was added mostly by **adding** code (a model, a service function, a route, a template) rather than changing existing code. The table shows what each later story touched, taken from the git history.
 
 | Story | Added (new code) | Changed (existing code) | Not touched |
 |---|---|---|---|
@@ -540,6 +608,9 @@ The code grew from 11 user stories in Sprint 1 to 20 by Sprint 3. Each new story
 | 20 Coordinator navigation | `rooms`, `courses`, `workload`, `passwords` routes and templates | `base.html` menu; `coordinator._back(page)` gained a page argument, so each form returns to its own page | services, models, the solver |
 | UMKC demo data (Sprint 3) | none | `seed.py` data only | all application code |
 | Spread classes over the week (Sprint 3) | one regression test | the sort key inside `generate()`'s `candidates()` (slot and day load added before room size) | every constraint check, the services, the web layer |
+| 12 Calendar sync | `feeds` blueprint (one route); `User.calendar_token`; `services.calendar_token`, `calendar_owner` | `instructor_calendar` accepts "no published schedule" (empty calendar) and adds refresh hints; `NEW_USER_COLUMNS` gained one entry | the solver, the coordinator pages |
+| 13 Notifications | `Notification` model; `services._notify`, `notifications`, `mark_notifications_read`; one route and a dashboard card | `publish_schedule` and `respond_change_request` each gained one `_notify` call; the menu shows the unread count | the solver, the models of other stories |
+| 14 Exam scheduling | `Exam` model; `_schedule_midterms`, `_schedule_finals`, `instructor_exams`; `_exams.html` partial | `generate_schedule` calls the two exam functions; `move_session` re-places midterms; `delete_room` also checks exams; the calendar adds exam events | **`scheduler.generate()`**: finals reuse it unchanged as a second `Problem` with two-hour slots |
 
 **Open for extension, closed for modification**
 
@@ -553,7 +624,7 @@ The code grew from 11 user stories in Sprint 1 to 20 by Sprint 3. Each new story
 **Where the design is not yet closed**
 
 - **`Timetable.hard_violations` and `soft_violations`** are chains of `if` checks. A new constraint still means editing these two methods. Making each constraint a separate object with a `check(...)` method, and keeping a list of them, would let constraints be added without editing the solver at all.
-- **`services.py`** is one 650-line module. It is easy to extend, but splitting it by area (accounts, catalog, scheduling, requests) would make each part easier to read and review.
+- **`services.py`** is one 825-line module. It is easy to extend, but splitting it by area (accounts, catalog, scheduling and exams, requests and notifications, calendar) would make each part easier to read and review.
 
 ## 9. User-Interface Design
 
@@ -576,6 +647,9 @@ The app is a server-rendered website (Flask + Jinja templates + one stylesheet, 
 | ![Preferences](images/ui-09-preferences.jpg) | instructor | **Preferences** for one course: midterms, final exam, venue type, preferred days and time of day. Hours are shown but set by the coordinator. |
 | ![Availability](images/ui-10-availability.jpg) | instructor | **Availability.** A week grid of checkboxes; ticked slots are never used for this instructor. |
 | ![Instructor timetable](images/ui-11-instructor-timetable.jpg) | instructor | **Timetable.** The published schedule, read-only, with the instructor's own sessions highlighted and everyone else's faded. |
+| ![Notifications](images/ui-13-notifications.jpg) | instructor | **Notifications.** A card at the top of *My courses* and a count on the menu tell the instructor when a schedule is published or a change request is answered. *Mark all as read* clears them. |
+| ![Exams](images/ui-14-exams.jpg) | both | **Exams.** Every midterm and final with date, time, room and instructor, on the coordinator's schedule page and the instructor's timetable (own exams highlighted); *My courses* lists the instructor's own exams. |
+| ![Calendar sync](images/ui-15-calendar-sync.jpg) | instructor | **Keep your calendar in sync.** A private subscription link with one-click buttons for Google Calendar and for Outlook/Apple Calendar. The calendar app re-reads the link, so moved classes, new schedules and exams appear without importing again. *Make a new link* cancels a leaked link. |
 | ![Phone layout](images/ui-12-mobile.jpg) | both | **Phone layout.** The header and menu wrap, cards stack, and wide tables scroll inside their card instead of the page. |
 
 **Design decisions**

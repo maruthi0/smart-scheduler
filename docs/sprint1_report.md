@@ -48,9 +48,9 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 9 | Publish & view | As a **coordinator**, I want to publish a schedule so that instructors can view it, and as an **instructor** I want a read-only timetable with my sessions highlighted. | Must | 5 | | completed | TBD |
 | 10 | Change requests | As an **instructor**, I want to suggest a change to one of my sessions, and as a **coordinator** I want to accept or reject it with a reply, so that we can communicate without email. | Must | 6 | | completed | TBD |
 | 11 | Calendar export | As an **instructor**, I want to add my teaching schedule to my personal calendar (e.g. Google Calendar), so that I see my classes alongside my other events. | May | 4 | | completed | TBD |
-| 12 | Google Calendar sync | As an **instructor**, I want my Google Calendar updated automatically when the schedule changes, so that I never have an outdated copy. | May | 12 | | toDo | |
-| 13 | Notifications | As an **instructor**, I want to be notified when a schedule is published or my request is answered, so that I don't have to keep checking. | May | 6 | | toDo | |
-| 14 | Exam scheduling | As a **coordinator**, I want midterm and final exam slots generated from instructors' exam preferences, so that exams don't clash. | May | 12 | | toDo | |
+| 12 | Google Calendar sync | As an **instructor**, I want my Google Calendar updated automatically when the schedule changes, so that I never have an outdated copy. | May | 12 | | completed | TBD |
+| 13 | Notifications | As an **instructor**, I want to be notified when a schedule is published or my request is answered, so that I don't have to keep checking. | May | 6 | | completed | TBD |
+| 14 | Exam scheduling | As a **coordinator**, I want midterm and final exam slots generated from instructors' exam preferences, so that exams don't clash. | May | 12 | | completed | TBD |
 | 15 | Instructor unavailability | As an **instructor**, I want to mark times I am unavailable as a hard constraint, so that I am never scheduled then. | May | 5 | | completed | TBD |
 | 16 | Secure configuration | As a **coordinator**, I want the app's secrets kept out of the source code and every form protected against forged requests, so that nobody can impersonate me or change schedules without my action. | Must | 4 | | completed | TBD |
 | 17 | Instructor workload | As an **instructor**, I want to see each instructor's hour limit, assigned hours and hours left, and as a **coordinator** I want to set those limits and be warned when I exceed them, so that teaching load is visible to everyone. | Must | 4 | | completed | TBD |
@@ -115,6 +115,16 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | | 18.3 | **Sessions.** *Given* my password changes or my account is locked, *then* my other sessions end. *Given* 2 idle hours, *then* my session has expired. | completed | TBD |
 | | 18.4 | **Reset.** *Given* I am a coordinator, *when* I reset another active account's password, *then* a temporary password is shown once and must be changed at login. Instructors get HTTP 403. | completed | TBD |
 | | 18.5 | **Hardening.** *Given* any response, *then* it carries security headers and no template contains inline scripts; `seed` refuses to run when the site is served over HTTPS; `pip-audit` runs in CI. | completed | TBD |
+| **12 Google Calendar sync** | 12.1 | **Subscription link.** *Given* I am an instructor, *when* I open *My courses*, *then* I see my private calendar link and buttons to subscribe to it in Google Calendar and in Outlook or Apple Calendar. | completed | TBD |
+| | 12.2 | **Follows the schedule.** *Given* my calendar is subscribed to the link, *when* a schedule is published or one of my sessions is moved, *then* the link returns the new classes and exams at the calendar's next refresh, with no new import. With nothing published it returns a valid, empty calendar. | completed | TBD |
+| | 12.3 | **Private and replaceable.** *Given* a link that is wrong, was replaced, or belongs to a locked or non-instructor account, *when* it is opened, *then* the answer is 404. *When* I make a new link, the old one stops working. | completed | TBD |
+| **13 Notifications** | 13.1 | **Schedule published.** *Given* a coordinator publishes a schedule, *then* every active instructor gets one notification naming the semester. Publishing it again sends none; coordinators and locked accounts get none. | completed | TBD |
+| | 13.2 | **Request answered.** *Given* my change request is accepted or rejected, *then* I get a notification naming the session and the decision. | completed | TBD |
+| | 13.3 | **See and clear.** *Given* I have unread notifications, *then* the menu shows how many and *My courses* lists them newest first; *when* I choose *Mark all as read*, *then* the count disappears. | completed | TBD |
+| **14 Exam scheduling** | 14.1 | **From preferences.** *Given* each course's number of midterms and final-exam choice (one midterm and a final when the instructor saved no preferences), *when* a schedule is generated, *then* exactly those exams are created. | completed | TBD |
+| | 14.2 | **Midterms.** *Given* a course with *n* midterms, *then* each is held in one of its own class meetings (same room and hour), spread evenly over the semester; moving the class moves the midterm. *Given* too few meetings, *then* an error names the course and nothing is saved. | completed | TBD |
+| | 14.3 | **Finals.** *Given* courses with a final, *then* each final is two hours long in the week after the last day of classes, starting 08:00, 10:00, 13:00 or 15:00, in a big enough non-lab room; finals at the same time never share a room, an instructor or a no-overlap pair, and never fall in an instructor's unavailable hours. *Given* that is impossible, *then* the error starts "Final exams:" and nothing is saved. | completed | TBD |
+| | 14.4 | **Visible to everyone.** *Then* coordinators see every exam on the schedule page; instructors see their own exams on *My courses*, all exams on *Timetable* (their own highlighted), and their exams in the .ics file and calendar link, where a midterm replaces that week's class. | completed | TBD |
 
 ---
 
@@ -141,6 +151,9 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 17 | 17.1–17.3 | `services`, `coordinator`, `instructor`, `app` (factory), `_workload.html` | `workloads`, `set_max_hours`, `coordinator.set_max_hours`, `_warn_if_over_limit`, `_add_missing_columns` | TBD | completed |
 | 15 | 15.1–15.2 | `scheduler`, `services`, `instructor`, `models` | `Timetable.hard_violations`, `check_capacity`, `save_unavailability`, `instructor.availability`, `Unavailability` | TBD | completed |
 | 18 | 18.1–18.5 | `services`, `auth`, `coordinator`, `app` (factory), `seed`, `static/app.js` | `change_password`, `reset_password`, `authenticate`, `load_current_user`, `_add_security_headers`, `seed_demo` | TBD | completed |
+| 12 | 12.1–12.3 | `services`, `feeds`, `instructor`, `models`, `app` (factory) | `calendar_token`, `calendar_owner`, `instructor_calendar`, `feeds.calendar`, `instructor.reset_calendar_link`, `User.calendar_token`, `NEW_USER_COLUMNS` | TBD | completed |
+| 13 | 13.1–13.3 | `services`, `instructor`, `models`, `base.html` | `_notify`, `notifications`, `mark_notifications_read`, `publish_schedule`, `respond_change_request`, `instructor.read_notifications`, `Notification`, `User.unread_notifications` | TBD | completed |
+| 14 | 14.1–14.4 | `services`, `scheduler` (reused), `models`, `coordinator`, `instructor`, `_exams.html` | `_exam_plan`, `_schedule_midterms`, `_class_meetings`, `_schedule_finals`, `finals_week`, `instructor_exams`, `scheduler.generate`, `Exam` | TBD | completed |
 
 ### Summary of automated test code (corresponding to acceptance criteria)
 
@@ -195,6 +208,16 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 18 | 18.3 | test_security.py | `test_changing_password_ends_other_sessions`, `test_locked_account_loses_its_open_session`, `test_session_expires_after_idle_time` | Second session redirected to login; cookie has an expiry | pass | TBD |
 | 18 | 18.4 | test_security.py | `test_coordinator_resets_a_password`, `test_coordinator_cannot_reset_own_or_locked_account`, `test_instructor_cannot_reset_passwords` | Temporary password works once set; own/locked → error; instructor → 403 | pass | TBD |
 | 18 | 18.5 | test_security.py, test_seed.py | `test_security_headers`, `test_https_only_header_when_served_over_https`, `test_logged_in_pages_are_not_cached`, `test_templates_have_no_inline_scripts`, `test_delete_prompt_cannot_run_a_crafted_name`, `test_seed_refuses_deployed_site` | Headers present; no inline scripts; crafted room name stays escaped; `seed` over HTTPS → refused | pass | TBD |
+| 12 | 12.1 | test_routes.py | `test_instructor_subscribes_and_replaces_calendar_link` | Dashboard shows `/calendar/<token>.ics` and a Google `cid=webcal…` button | pass | TBD |
+| 12 | 12.2 | test_routes.py, test_services.py | `test_calendar_feed_needs_no_login_but_a_valid_link`, `test_calendar_without_published_schedule_is_empty_but_valid`, `test_instructor_calendar` | Anonymous GET with the token → 200 `text/calendar` with classes and exams; nothing published → empty calendar | pass | TBD |
+| 12 | 12.3 | test_services.py, test_routes.py | `test_calendar_link_is_secret_stable_and_replaceable`, `test_calendar_link_only_works_for_active_instructors`, `test_instructor_subscribes_and_replaces_calendar_link` | 43-character token; wrong/old/empty token, coordinator or locked account → 404 | pass | TBD |
+| 13 | 13.1 | test_services.py | `test_publishing_notifies_every_active_instructor_once` | Publish twice → 1 notification for the active instructor, none for the locked one or the coordinator | pass | TBD |
+| 13 | 13.2 | test_services.py | `test_answering_a_change_request_notifies_the_instructor` | Reject → "Your change request about CS5551 lecture was rejected."; general request accepted → "…was accepted." | pass | TBD |
+| 13 | 13.3 | test_routes.py | `test_instructor_sees_and_clears_notifications` | "1 new" and a menu count; after *Mark all as read* both are gone | pass | TBD |
+| 14 | 14.1 | test_services.py | `test_exams_follow_preferences_and_form_defaults`, `test_courses_without_finals_get_none` | 2 midterms + final / no exams / defaults → exactly those exams | pass | TBD |
+| 14 | 14.2 | test_services.py | `test_midterms_are_class_meetings_spread_over_the_semester`, `test_moving_a_class_moves_its_midterm`, `test_too_few_class_meetings_for_midterms`, `test_move_that_leaves_too_few_meetings_for_midterms_is_refused` | Midterms on lecture slots, one before and one after mid-semester; a move carries the midterm; 2 meetings for 3 midterms → error, nothing saved | pass | TBD |
+| 14 | 14.3 | test_services.py | `test_finals_are_after_classes_and_never_clash`, `test_finals_respect_unavailable_times`, `test_finals_that_cannot_fit_explain_why`, `test_unworkable_semester_dates_are_rejected` | Finals 14–18 Dec at allowed starts with no clash; only 15:00 free → all at 15:00; 21 finals for one instructor → "Final exams" error | pass | TBD |
+| 14 | 14.4 | test_routes.py, test_services.py | `test_coordinator_sees_generated_exams`, `test_instructor_sees_exams`, `test_calendar_skips_the_class_a_midterm_replaces`, `test_room_with_an_exam_cannot_be_deleted` | Exam tables shown, own rows highlighted; `EXDATE` on the midterm's class | pass | TBD |
 
 ### Summary of manual test cases
 
@@ -204,6 +227,7 @@ Priority: **Must** = must-have (required for the primitive functions); **May** =
 | 8 | 8.2 | On the schedule page, move a lecture into the room/slot of another session | Red message "… is already booked at …"; the grid is unchanged | TBD | TBD |
 | 9 | 9.2 | Publish, then log in as `smith` → Timetable | Smith's sessions outlined in green; no Move/Publish buttons | TBD | TBD |
 | 11 | 11.3 | As `smith`, download .ics and import it into Google Calendar | Weekly CS5551/CS5520 events on the correct weekdays and times until 11 Dec 2026 | TBD | TBD |
+| 12 | 12.2 | On the deployed site, subscribe to `smith`'s link in Google Calendar, then as `coord` move one of Smith's sessions | After Google's next refresh (Google decides when, usually within a day) the event shows the new time without a new import | TBD | TBD |
 | — | UI | Open each page at 375 px width (phone) | No horizontal page scroll except inside the timetable | TBD | TBD |
 
 ### Summary of other automated tests (not tied to an AC)

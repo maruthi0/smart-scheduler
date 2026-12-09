@@ -13,7 +13,7 @@ hold a **guarantee for every input** (the scheduler).
 | 2 | CSV import of rooms, instructors, courses (`services.import_*`) | Coordinators upload files from outside the app | Either the whole file is imported or it is rejected and **nothing** changes; everything saved fits its database column |
 | 3 | CSV upload page (`/coordinator/import`) | Raw bytes from the browser | Any bytes (any encoding, line endings, quotes) give a message, never a server error |
 | 4 | Unavailability parser (`save_unavailability`) | Parses `"day-hour"` strings sent by checkboxes | Saved slots are always inside Mon–Fri, 08:00–17:00 |
-| 5 | Calendar export (`instructor_calendar`, `_ics_text`) | Course titles and room names are written into an `.ics` file; a line break could inject fake events | Exactly one `VEVENT` per session; no line breaks inside a field |
+| 5 | Calendar export (`instructor_calendar`, `_ics_text`) | Course titles and room names are written into an `.ics` file; a line break could inject fake events | Exactly one `VEVENT` per session and exam; no line breaks inside a field |
 | 6 | Scheduling algorithm (`scheduler.generate`) | The core guarantee of the product | For any random set of rooms, courses, preferences, unavailable times and no-overlap rules: every session placed once and **no hard constraint broken**, or a clear "impossible" message |
 | 7 | All coordinator forms (9 POST routes) | The full HTTP → service → database path | Random form data never causes a 5xx error; everything saved fits its column |
 | 8 | Instructor forms (preferences, change requests) | Same | Same |
@@ -54,6 +54,7 @@ The minimal failing inputs are also kept as `@example`s in `tests/test_fuzz.py`,
 | CI profile, before fixes | 100 per target | bugs 1, 2 and 3 found |
 | Deep run 1, before fix 4 | 5,000 per target (≈ 60,000) | 11 of 12 targets passed; **bug 4 found** in the CSV upload target |
 | Deep run 2, after all fixes | 5,000 per target (60,000 in total, 5 min 14 s) | **all 12 targets passed, no failures** |
+| Deep run 3, after stories 12–14 (exams and notifications added to the PostgreSQL check; schedule generation now also places exams) | 5,000 per target (60,000 in total, 8 min 19 s) | **all 12 targets passed, no failures** |
 
 **What held up.** Across all runs, the scheduler never broke a hard constraint and never lost or duplicated a session on any of the random problems; when a problem was impossible it always said why. No input could inject a line into the `.ics` file. Login never failed. Apart from the four bugs above, no form or upload produced a server error.
 

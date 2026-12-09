@@ -3,8 +3,10 @@
 A university course-scheduling web app for the CS 5551 team project (Project 2: Event Scheduling App).
 
 - **Coordinators** manage rooms, courses and "no-overlap" rules. They **generate a semester timetable automatically**, adjust it, publish it, and answer instructors' change requests.
-- **Instructors** submit teaching preferences (midterms, final exam, venue, days, time of day) for the courses and hours the coordinators assign them. They see each instructor's hour limit, assigned hours and hours left, and mark the times they cannot teach. They view the published timetable read-only, request changes, and export their schedule to Google Calendar, Outlook or Apple Calendar (.ics).
-- The generator **always satisfies the hard constraints** (room capacity and type, no double-booking, no-overlap rules). It **satisfies as many soft constraints (preferences) as it can** and lists the ones it could not meet.
+- **Instructors** submit teaching preferences (midterms, final exam, venue, days, time of day) for the courses and hours the coordinators assign them. They see each instructor's hour limit, assigned hours and hours left, and mark the times they cannot teach. They view the published timetable read-only, request changes, and get notified in the app when a schedule is published or a request is answered. They can download their schedule as an .ics file, or subscribe to a private calendar link so Google Calendar, Outlook or Apple Calendar keeps itself up to date.
+- The generator **always satisfies the hard constraints** (room capacity and type, no double-booking, no-overlap rules, instructors' unavailable times). It **satisfies as many soft constraints (preferences) as it can** and lists the ones it could not meet.
+- It also **schedules exams** from each course's preferences: midterms in one of the course's class meetings, spread over the semester, and two-hour finals in the week after classes end, placed by the same solver so they never clash.
+- The calendar link only reaches Google Calendar when the app runs on a public address (for example the deployed site); on `127.0.0.1` use the .ics download.
 
 ## Run it
 
