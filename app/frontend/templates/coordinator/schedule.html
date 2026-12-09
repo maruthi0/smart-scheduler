@@ -28,6 +28,15 @@
 </section>
 
 <section class="card">
+  <h2>Exams <small>{{ exams|length }} from the instructors' exam preferences</small></h2>
+  {% if exams %}
+    {% include "_exams.html" %}
+  {% else %}
+    <p class="muted">No course in this schedule has a midterm or final exam.</p>
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>Adjust sessions</h2>
   <p class="muted">Moves are checked against every hard constraint and rejected if one would break.</p>
   <div class="table-wrap">

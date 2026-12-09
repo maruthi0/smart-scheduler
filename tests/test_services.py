@@ -1,10 +1,14 @@
 """Unit tests for the service layer (business rules + database)."""
+import itertools
+from collections import Counter
+from datetime import date
+
 import pytest
 
 from app.backend import services
 from app.backend.models import (
-    ACCEPTED, ARCHIVED, COORDINATOR, DEFAULT_MAX_HOURS, DRAFT, INSTRUCTOR, PUBLISHED, REJECTED,
-    Course, Room, ScheduledSession, User,
+    ACCEPTED, ARCHIVED, COORDINATOR, DEFAULT_MAX_HOURS, DRAFT, FINAL, INSTRUCTOR, LOCKED_HASH,
+    MIDTERM, PUBLISHED, REJECTED, Course, Room, Schedule, ScheduledSession, User, db,
 )
 from app.backend.services import (
     ConflictError, NotFoundError, PermissionDenied, SchedulingError, ValidationError,
@@ -589,9 +593,11 @@ def test_instructor_calendar(published, catalog, instructor):
     ics = services.instructor_calendar(instructor, published)
     assert ics.startswith("BEGIN:VCALENDAR\r\n") and ics.endswith("END:VCALENDAR\r\n")
     # smith teaches SE (2 lectures) + DB (1 lecture); ML belongs to jones
-    assert ics.count("BEGIN:VEVENT") == 3
+    assert ics.count("RRULE:FREQ=WEEKLY;UNTIL=20261211T235959") == 3
+    # plus, by default, one midterm and one final for each of SE and DB
+    assert ics.count("BEGIN:VEVENT") == 3 + 4
+    assert "SUMMARY:CS5551 Midterm 1" in ics and "SUMMARY:CS5551 Final exam" in ics
     assert "CS5590" not in ics
-    assert "RRULE:FREQ=WEEKLY;UNTIL=20261211T235959" in ics
 
 
 def test_calendar_text_cannot_add_lines(published, catalog, instructor):
@@ -605,3 +611,195 @@ def test_calendar_first_occurrence_on_correct_weekday(published, catalog, instru
     services.move_session(published.id, s.id, s.room_id, 2, 10)  # Wednesday 10:00
     ics = services.instructor_calendar(instructor, published)
     assert "DTSTART:20260826T100000" in ics  # semester starts Mon 24 Aug -> Wed 26 Aug
+
+
+def test_calendar_skips_the_class_a_midterm_replaces(published, catalog, instructor):
+    midterm = next(e for e in published.exams
+                   if e.kind == MIDTERM and e.course_id == catalog["db"].id)
+    ics = services.instructor_calendar(instructor, published)
+    assert f"EXDATE:{midterm.date:%Y%m%d}T{midterm.hour:02d}0000" in ics
+
+
+def test_calendar_without_published_schedule_is_empty_but_valid(instructor):
+    ics = services.instructor_calendar(instructor, None)
+    assert ics.startswith("BEGIN:VCALENDAR\r\n") and ics.endswith("END:VCALENDAR\r\n")
+    assert "VEVENT" not in ics
+
+
+# --- Calendar subscription (story 12) ---------------------------------------------------------
+
+def test_calendar_link_is_secret_stable_and_replaceable(instructor):
+    token = services.calendar_token(instructor)
+    assert len(token) >= 40 and services.calendar_token(instructor) == token
+    assert services.calendar_owner(token) == instructor
+    new = services.calendar_token(instructor, reset=True)
+    assert new != token and services.calendar_owner(new) == instructor
+    for wrong in (token, "", None):
+        with pytest.raises(NotFoundError):
+            services.calendar_owner(wrong)
+
+
+def test_calendar_link_only_works_for_active_instructors(instructor, coordinator):
+    token = services.calendar_token(instructor)
+    with pytest.raises(NotFoundError):
+        services.calendar_owner(services.calendar_token(coordinator))
+    services.sync_accounts([{"username": "coord", "password": "secret123", "role": COORDINATOR}])
+    with pytest.raises(NotFoundError):  # smith is now locked
+        services.calendar_owner(token)
+
+
+# --- Notifications (story 13) -----------------------------------------------------------------
+
+def test_publishing_notifies_every_active_instructor_once(catalog, instructor, other_instructor,
+                                                          coordinator):
+    other_instructor.password_hash = LOCKED_HASH
+    schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    services.publish_schedule(schedule.id)
+    services.publish_schedule(schedule.id)  # publishing again sends nothing new
+    assert [n.message for n in services.notifications(instructor)] == [
+        "The Fall 2026 schedule was published. See your classes and exam dates below."]
+    assert instructor.unread_notifications == 1
+    assert services.notifications(other_instructor) == []
+    assert services.notifications(coordinator) == []
+
+
+def test_answering_a_change_request_notifies_the_instructor(published, catalog, instructor):
+    request = services.create_change_request(instructor, _session(published, catalog["se"]).id,
+                                             "Could this move?")
+    services.mark_notifications_read(instructor)
+    services.respond_change_request(request.id, False, "No room is free then.")
+    latest = services.notifications(instructor)[0]
+    assert latest.message == "Your change request about CS5551 lecture was rejected."
+    assert not latest.read and instructor.unread_notifications == 1
+    general = services.create_change_request(instructor, None, "General comment")
+    services.respond_change_request(general.id, True)
+    assert services.notifications(instructor)[0].message == "Your change request was accepted."
+    services.mark_notifications_read(instructor)
+    assert instructor.unread_notifications == 0
+
+
+# --- Exam scheduling (story 14) ---------------------------------------------------------------
+
+def _exams(schedule, kind):
+    return [e for e in schedule.exams if e.kind == kind]
+
+
+def test_exams_follow_preferences_and_form_defaults(catalog, instructor):
+    services.save_preference(instructor, catalog["se"].id, PREFS)  # 2 midterms and a final
+    services.save_preference(instructor, catalog["db"].id, {"midterms": 0})  # no exams at all
+    schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    # ML has no preferences, so it gets the form's defaults: one midterm and a final.
+    assert Counter((e.course.code, e.kind) for e in schedule.exams) == {
+        ("CS5551", MIDTERM): 2, ("CS5551", FINAL): 1, ("CS5590", MIDTERM): 1, ("CS5590", FINAL): 1}
+    assert [e.label for e in _exams(schedule, MIDTERM) if e.course.code == "CS5551"] == [
+        "Midterm 1", "Midterm 2"]
+
+
+def test_midterms_are_class_meetings_spread_over_the_semester(catalog, instructor):
+    services.save_preference(instructor, catalog["se"].id, PREFS)
+    schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    lectures = {(s.course_id, s.day, s.hour, s.room_id) for s in schedule.sessions
+                if s.kind == "lecture"}
+    for e in _exams(schedule, MIDTERM):
+        assert date(2026, 8, 24) <= e.date <= date(2026, 12, 11) and e.hours == 1
+        assert (e.course_id, e.date.weekday(), e.hour, e.room_id) in lectures
+    first, second = (e.date for e in _exams(schedule, MIDTERM) if e.course_id == catalog["se"].id)
+    assert date(2026, 9, 7) < first < date(2026, 10, 17) < second < date(2026, 12, 1)
+
+
+def test_finals_are_after_classes_and_never_clash(catalog):
+    services.add_no_overlap(catalog["se"].id, catalog["ml"].id)
+    finals = _exams(services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11"), FINAL)
+    assert len(finals) == 3
+    for e in finals:
+        assert date(2026, 12, 14) <= e.date <= date(2026, 12, 18)  # the week after Fri 11 Dec
+        assert e.hour in services.FINAL_EXAM_STARTS and e.hours == 2
+        assert e.room.capacity >= e.course.enrollment and e.room.room_type != "lab"
+    for a, b in itertools.combinations(finals, 2):
+        if (a.date, a.hour) == (b.date, b.hour):
+            assert a.room_id != b.room_id
+            assert a.course.instructor_id != b.course.instructor_id
+            assert {a.course_id, b.course_id} != {catalog["se"].id, catalog["ml"].id}
+
+
+def test_finals_respect_unavailable_times(catalog, instructor):
+    # Busy every morning and at 14:00, so only the 15:00-17:00 final slot is free.
+    services.save_unavailability(instructor, [f"{d}-{h}" for d in range(5)
+                                              for h in (8, 9, 10, 11, 14)])
+    schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    mine = [e for e in _exams(schedule, FINAL) if e.course.instructor_id == instructor.id]
+    assert len(mine) == 2 and all(e.hour == 15 for e in mine)
+
+
+def test_finals_that_cannot_fit_explain_why(app, instructor):
+    services.create_room("Hall", 100, "lecture_hall")
+    for n in range(21):  # 21 one-hour courses fit in the week, but there are only 20 final slots
+        services.create_course(f"C{n}", f"Course {n}", 10, 1, 0, instructor.id)
+    with pytest.raises(SchedulingError, match="Final exams"):
+        services.generate_schedule("Fall", "2026-08-24", "2026-12-11")
+    assert Schedule.query.count() == 0
+
+
+def test_too_few_class_meetings_for_midterms(catalog, instructor):
+    services.save_preference(instructor, catalog["db"].id, {**PREFS, "midterms": 3})
+    with pytest.raises(ValidationError, match="too few for 3 midterm"):
+        services.generate_schedule("Short", "2026-08-24", "2026-09-04")  # DB meets twice
+    assert Schedule.query.count() == 0
+
+
+@pytest.mark.parametrize("start,end,message", [
+    ("2026-01-01", "2027-06-01", "at most one year"),
+    ("9999-12-01", "9999-12-31", "too late"),
+])
+def test_unworkable_semester_dates_are_rejected(catalog, start, end, message):
+    with pytest.raises(ValidationError, match=message):
+        services.generate_schedule("Odd", start, end)
+
+
+def test_moving_a_class_moves_its_midterm(published, catalog):
+    session = _session(published, catalog["db"])  # DB has one lecture a week
+    used = {(s.day, s.hour) for s in published.sessions}
+    day, hour = next((d, h) for d in range(5) for h in services.HOURS if (d, h) not in used)
+    services.move_session(published.id, session.id, session.room_id, day, hour)
+    midterm = next(e for e in _exams(published, MIDTERM) if e.course_id == catalog["db"].id)
+    assert (midterm.date.weekday(), midterm.hour) == (day, hour)
+
+
+def test_courses_without_finals_get_none(catalog, instructor, other_instructor):
+    for teacher, key in ((instructor, "se"), (instructor, "db"), (other_instructor, "ml")):
+        services.save_preference(teacher, catalog[key].id, {"midterms": 1})  # final unticked
+    schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    assert _exams(schedule, FINAL) == [] and len(_exams(schedule, MIDTERM)) == 3
+
+
+def test_move_that_leaves_too_few_meetings_for_midterms_is_refused(catalog, instructor):
+    # Mon 24 Aug - Wed 2 Sep: a Monday class meets twice; moved to Thursday it would meet once.
+    services.save_preference(instructor, catalog["db"].id,
+                             {"midterms": 1, "preferred_days": ["0"]})
+    schedule = services.generate_schedule("Short", "2026-08-24", "2026-09-02")
+    session = _session(schedule, catalog["db"])
+    assert session.day == 0
+    used = {(s.day, s.hour) for s in schedule.sessions}
+    hour = next(h for h in services.HOURS if (3, h) not in used)
+    with pytest.raises(ValidationError, match="too few for 1 midterm"):
+        services.move_session(schedule.id, session.id, session.room_id, 3, hour)
+    assert db.session.get(ScheduledSession, session.id).day == 0  # nothing changed
+
+
+def test_room_with_an_exam_cannot_be_deleted(published):
+    with pytest.raises(ValidationError, match="used in a schedule"):
+        services.delete_room(published.exams[0].room_id)
+
+
+# --- Command-line import of unreadable files --------------------------------------------------
+
+@pytest.mark.parametrize("content", [
+    b"name,capacity,room_type\n\xff\xfe not UTF-8\n",          # e.g. an Excel export in Latin-1
+    b'name,capacity,room_type\n"' + b"x" * 200_000 + b"\n",      # a field over csv's size limit
+], ids=["not-utf8", "huge-field"])
+def test_import_command_reports_unreadable_csv(app, tmp_path, content):
+    path = tmp_path / "rooms.csv"
+    path.write_bytes(content)
+    result = app.test_cli_runner().invoke(args=["import-rooms", str(path)])
+    assert result.exit_code == 1 and "not a valid UTF-8 CSV file" in result.output
+    assert Room.query.count() == 0

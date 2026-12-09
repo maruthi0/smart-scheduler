@@ -22,6 +22,7 @@ NEW_USER_COLUMNS = {
     "max_hours": f"INTEGER NOT NULL DEFAULT {DEFAULT_MAX_HOURS}",
     # TRUE: existing accounts may hold passwords shared in a file, so they must choose their own.
     "must_change_password": "BOOLEAN NOT NULL DEFAULT TRUE",
+    "calendar_token": "VARCHAR(64)",
 }
 
 CONTENT_SECURITY_POLICY = (
@@ -64,10 +65,12 @@ def create_app(config=None):
     from .frontend.auth import bp as auth_bp
     from .frontend.coordinator import bp as coordinator_bp
     from .frontend.instructor import bp as instructor_bp
+    from .frontend.feeds import bp as feeds_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(coordinator_bp)
     app.register_blueprint(instructor_bp)
+    app.register_blueprint(feeds_bp)
 
     from .frontend.errors import register_error_pages
     register_error_pages(app)
@@ -90,9 +93,7 @@ def create_app(config=None):
     def load_accounts_command(path, reset_passwords):
         """Make the accounts file the only logins. Accounts not listed are locked."""
         from .backend import services
-        # utf-8-sig: Excel adds a byte-order mark when it saves a CSV.
-        with open(path, newline="", encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
+        rows = read_csv(path, ("username", "password", "role"))
         try:
             locked = services.sync_accounts(rows, reset_passwords)
         except services.ValidationError as e:
@@ -100,13 +101,17 @@ def create_app(config=None):
         click.echo(f"Loaded {len(rows)} account(s). Locked: {', '.join(locked) or 'none'}.")
 
     def read_csv(path, required):
-        with open(path, newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            missing = [column for column in required if column not in (reader.fieldnames or [])]
-            if missing:
-                raise click.ClickException(
-                    f"CSV is missing required column(s): {', '.join(missing)}.")
-            return list(reader)
+        try:
+            # utf-8-sig: Excel adds a byte-order mark when it saves a CSV.
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                reader = csv.DictReader(f)
+                missing = [c for c in required if c not in (reader.fieldnames or [])]
+                if missing:
+                    raise click.ClickException(
+                        f"CSV is missing required column(s): {', '.join(missing)}.")
+                return list(reader)
+        except (UnicodeDecodeError, csv.Error) as e:
+            raise click.ClickException(f"This is not a valid UTF-8 CSV file ({e}).")
 
     @app.cli.command("import-instructors")
     @click.argument("path", type=click.Path(exists=True, dir_okay=False))

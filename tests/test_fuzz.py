@@ -18,8 +18,8 @@ from hypothesis import strategies as st
 
 from app.backend import services
 from app.backend.models import (
-    ChangeRequest, Course, CoursePreference, NoOverlap, Room, Schedule, ScheduledSession, User,
-    db,
+    ChangeRequest, Course, CoursePreference, Exam, NoOverlap, Notification, Room, Schedule,
+    ScheduledSession, User, db,
 )
 from app.backend.scheduler import (
     DAYS, HOURS, Problem, RoomSpec, SchedulingError, SessionSpec, Timetable, generate,
@@ -33,7 +33,7 @@ settings.register_profile("fuzz", max_examples=5000, **_common)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
 MODELS = (User, Room, Course, CoursePreference, NoOverlap, Schedule, ScheduledSession,
-          ChangeRequest)
+          ChangeRequest, Exam, Notification)
 ROOM_TYPES = ("theater", "lecture_hall", "small_room", "lab")
 
 # Form and CSV values arrive as text. Mix random Unicode with values that reach deeper code.
@@ -152,8 +152,9 @@ def test_calendar_text_cannot_inject_lines(published, instructor, title, room):
         session.room.name = f"{room}{session.room.id}"  # room names are unique
     db.session.commit()
     lines = services.instructor_calendar(instructor, published).split("\r\n")
-    sessions = len(services.instructor_sessions(instructor, published))
-    assert lines.count("BEGIN:VEVENT") == lines.count("END:VEVENT") == sessions
+    events = (len(services.instructor_sessions(instructor, published))
+              + len(services.instructor_exams(instructor, published)))
+    assert lines.count("BEGIN:VEVENT") == lines.count("END:VEVENT") == events
     assert all("\n" not in line and "\r" not in line for line in lines)
 
 

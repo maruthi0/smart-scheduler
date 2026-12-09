@@ -1,0 +1,18 @@
+<p class="muted">Midterms are held in a regular class meeting. Finals are two hours long, in the week after classes end. Exams that share an instructor, a room or students (no-overlap courses) are never at the same time.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Date</th><th>Time</th><th>Course</th><th>Exam</th><th>Room</th><th>Instructor</th></tr></thead>
+  <tbody>
+  {% for e in exams %}
+    <tr{% if g.user.id == e.course.instructor_id %} class="mine"{% endif %}>
+      <td class="mono">{{ e.date.strftime('%a %d %b %Y') }}</td>
+      <td class="mono">{{ '%02d:00' % e.hour }}–{{ '%02d:00' % (e.hour + e.hours) }}</td>
+      <td><strong class="mono">{{ e.course.code }}</strong></td>
+      <td>{{ e.label }}</td>
+      <td>{{ e.room.name }}</td>
+      <td>{{ e.course.instructor.display_name if e.course.instructor else '—' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

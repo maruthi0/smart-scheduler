@@ -1,14 +1,16 @@
 """Business logic. Routes stay thin and delegate here; the timetabling
 algorithm itself lives in scheduler.py and knows nothing about the database."""
+import dataclasses
 import secrets
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 
 from . import scheduler
 from .models import (
-    ACCEPTED, ARCHIVED, DEFAULT_MAX_HOURS, DRAFT, INSTRUCTOR, LOCKED_HASH, PENDING, PERIODS, PUBLISHED, REJECTED,
-    ROLES, ROOM_TYPES, ChangeRequest, Course, CoursePreference, LoginAttempt, NoOverlap, Room,
-    Schedule, ScheduledSession, Unavailability, User, db,
+    ACCEPTED, ARCHIVED, DEFAULT_MAX_HOURS, DRAFT, FINAL, INSTRUCTOR, LOCKED_HASH, MIDTERM, PENDING,
+    PERIODS, PUBLISHED, REJECTED, ROLES, ROOM_TYPES, ChangeRequest, Course, CoursePreference, Exam,
+    LoginAttempt, NoOverlap, Notification, Room, Schedule, ScheduledSession, Unavailability, User,
+    db,
 )
 from .scheduler import DAYS, HOURS, SchedulingError  # noqa: F401 (re-exported)
 
@@ -16,6 +18,9 @@ MAX_HOURS_PER_WEEK = 10
 MAX_LOGIN_FAILURES = 5
 LOGIN_LOCKOUT = timedelta(minutes=15)
 PASSWORD_LENGTHS = (10, 128)
+MAX_SEMESTER = timedelta(days=366)
+FINAL_EXAM_HOURS = 2
+FINAL_EXAM_STARTS = (8, 10, 13, 15)  # two-hour finals: 08-10, 10-12, 13-15, 15-17
 
 
 class ValidationError(Exception):
@@ -327,7 +332,8 @@ def create_room(name, capacity, room_type):
 
 def delete_room(room_id):
     room = _get(Room, room_id)
-    if ScheduledSession.query.filter_by(room_id=room.id).first():
+    if (ScheduledSession.query.filter_by(room_id=room.id).first()
+            or Exam.query.filter_by(room_id=room.id).first()):
         raise ValidationError(f"{room.name} is used in a schedule; delete that schedule first.")
     db.session.delete(room)
     db.session.commit()
@@ -493,6 +499,10 @@ def generate_schedule(semester, start_date, end_date):
     end_date = _date(end_date, "End date")
     if end_date <= start_date:
         raise ValidationError("End date must be after start date.")
+    if end_date - start_date > MAX_SEMESTER:
+        raise ValidationError("A semester can be at most one year long.")
+    if end_date > date.max - timedelta(days=14):  # finals week must still be a valid date
+        raise ValidationError("End date is too late.")
     problem = build_problem()
     if not problem.sessions:
         raise ValidationError("Add at least one course before generating a schedule.")
@@ -506,8 +516,103 @@ def generate_schedule(semester, start_date, end_date):
             course_id=p.session.course_id, room_id=p.room.id,
             day=p.day, hour=p.hour, kind=p.session.kind))
     db.session.add(schedule)
+    try:
+        db.session.flush()
+        _schedule_midterms(schedule)
+        _schedule_finals(schedule)
+    except (ValidationError, SchedulingError):
+        db.session.rollback()  # no half-made schedule without its exams
+        raise
     db.session.commit()
     return schedule
+
+
+# --- Exams -----------------------------------------------------------------
+
+def _exam_plan(course):
+    """(number of midterms, final exam?) from the instructor's preferences.
+    Without preferences, the preference form's defaults apply: one midterm and a final."""
+    pref = course.preference
+    return (pref.midterms, pref.final_exam) if pref else (1, True)
+
+
+def _schedule_courses(schedule):
+    ids = {s.course_id for s in schedule.sessions}
+    return Course.query.filter(Course.id.in_(ids)).order_by(Course.id).all()
+
+
+def _first_date(schedule, day):
+    """Date of the first `day` (0 = Monday) on or after the semester's start."""
+    return schedule.start_date + timedelta(days=(day - schedule.start_date.weekday()) % 7)
+
+
+def _class_meetings(schedule, course):
+    """Every (date, hour, session) the course meets in the semester, in time order.
+    Midterms use lectures, or labs for a course without lectures."""
+    kind = "lecture" if course.lecture_hours else "lab"
+    meetings = []
+    for s in schedule.sessions:
+        if s.course_id == course.id and s.kind == kind:
+            day = _first_date(schedule, s.day)
+            while day <= schedule.end_date:
+                meetings.append((day, s.hour, s))
+                day += timedelta(days=7)
+    return sorted(meetings, key=lambda m: (m[0], m[1]))
+
+
+def _schedule_midterms(schedule):
+    """Hold each midterm in one of the course's own class meetings, spread evenly over the
+    semester. The class timetable is clash-free, so these exams cannot clash either."""
+    for exam in [e for e in schedule.exams if e.kind == MIDTERM]:
+        schedule.exams.remove(exam)
+    for course in _schedule_courses(schedule):
+        count = _exam_plan(course)[0]
+        if not count:
+            continue
+        meetings = _class_meetings(schedule, course)
+        if len(meetings) <= count:
+            raise ValidationError(f"{course.code} meets only {len(meetings)} time(s) this "
+                                  f"semester, too few for {count} midterm(s).")
+        for number in range(1, count + 1):
+            day, hour, session = meetings[number * len(meetings) // (count + 1)]
+            schedule.exams.append(Exam(course_id=course.id, room_id=session.room_id,
+                                       kind=MIDTERM, number=number, date=day, hour=hour,
+                                       hours=1))
+
+
+def finals_week(schedule):
+    """Monday of the week after the last day of classes."""
+    return schedule.end_date + timedelta(days=7 - schedule.end_date.weekday())
+
+
+def _schedule_finals(schedule):
+    """Two-hour finals in finals week, placed by the same solver as the classes, so rooms,
+    instructors, no-overlap courses and unavailable times never clash (H1-H7)."""
+    courses = [c for c in _schedule_courses(schedule) if _exam_plan(c)[1]]
+    if not courses:
+        return
+    monday = finals_week(schedule)
+    specs = []
+    for course in courses:
+        spec = _session_spec(course, "lecture" if course.lecture_hours else "lab", 0)
+        blocked = frozenset((day, start) for day, hour in spec.unavailable
+                            for start in FINAL_EXAM_STARTS
+                            if start <= hour < start + FINAL_EXAM_HOURS)
+        specs.append(dataclasses.replace(spec, unavailable=blocked))
+    rooms = [_room_spec(r) for r in Room.query.order_by(Room.id)]
+    problem = scheduler.Problem(rooms, specs, _no_overlap_pairs(), hours=FINAL_EXAM_STARTS)
+    try:
+        result = scheduler.generate(problem)
+    except SchedulingError as e:
+        raise SchedulingError(f"Final exams: {e}")
+    for p in result.placements:
+        schedule.exams.append(Exam(course_id=p.session.course_id, room_id=p.room.id,
+                                   kind=FINAL, number=1, date=monday + timedelta(days=p.day),
+                                   hour=p.hour, hours=FINAL_EXAM_HOURS))
+
+
+def instructor_exams(instructor, schedule):
+    return [e for e in schedule.exams if e.course.instructor_id == instructor.id]
 
 
 def get_schedule(schedule_id):
@@ -550,6 +655,11 @@ def move_session(schedule_id, session_id, room_id, day, hour):
 
     session.room, session.day, session.hour = room, day, hour
     db.session.flush()
+    try:
+        _schedule_midterms(schedule)  # midterms follow their class meetings
+    except ValidationError:
+        db.session.rollback()
+        raise
     schedule.soft_penalty = sum(len(r) for r in soft_report(schedule).values())
     db.session.commit()
     return session
@@ -557,9 +667,14 @@ def move_session(schedule_id, session_id, room_id, day, hour):
 
 def publish_schedule(schedule_id):
     schedule = _get(Schedule, schedule_id)
+    if schedule.status == PUBLISHED:
+        return schedule
     for other in Schedule.query.filter_by(status=PUBLISHED):
         other.status = ARCHIVED
     schedule.status = PUBLISHED
+    _notify([u for u in instructors() if not u.is_locked],
+            f"The {schedule.semester} schedule was published. "
+            "See your classes and exam dates below.")
     db.session.commit()
     return schedule
 
@@ -612,10 +727,28 @@ def respond_change_request(request_id, accept, response=""):
     request = _get(ChangeRequest, request_id)
     if request.status != PENDING:
         raise ValidationError("This request has already been answered.")
-    request.status = ACCEPTED if accept else REJECTED
     request.response = _text(response, "Response", 1000, required=False)
+    request.status = ACCEPTED if accept else REJECTED
+    about = f" about {request.session.course.code} {request.session.kind}" if request.session else ""
+    _notify([request.instructor], f"Your change request{about} was {request.status}.")
     db.session.commit()
     return request
+
+
+# --- Notifications ---------------------------------------------------------
+
+def _notify(users, message):
+    db.session.add_all(Notification(user_id=u.id, message=message) for u in users)
+
+
+def notifications(user, limit=20):
+    return (Notification.query.filter_by(user_id=user.id)
+            .order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit).all())
+
+
+def mark_notifications_read(user):
+    Notification.query.filter_by(user_id=user.id, read=False).update({"read": True})
+    db.session.commit()
 
 
 # --- Calendar export -------------------------------------------------------
@@ -626,18 +759,27 @@ def _ics_text(value):
 
 
 def instructor_calendar(instructor, schedule):
-    """iCalendar (.ics) feed of the instructor's weekly sessions for the semester.
+    """iCalendar (.ics) of the instructor's weekly sessions and exams for the semester.
 
-    Google Calendar, Outlook and Apple Calendar can all import this file.
+    Google Calendar, Outlook and Apple Calendar can import this file or subscribe to it.
+    With no published schedule it is an empty calendar, so subscriptions keep working.
     """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    until = schedule.end_date.strftime("%Y%m%dT235959")
+    name = f"{schedule.semester} teaching" if schedule else "Teaching schedule"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CS5551 Scheduler//EN",
-             "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_ics_text(schedule.semester)} teaching"]
+             "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_ics_text(name)}",
+             "X-PUBLISHED-TTL:PT1H", "REFRESH-INTERVAL;VALUE=DURATION:PT1H"]
+    if schedule is None:
+        return "\r\n".join(lines + ["END:VCALENDAR"]) + "\r\n"
+    until = schedule.end_date.strftime("%Y%m%dT235959")
+    exams = instructor_exams(instructor, schedule)
     for s in instructor_sessions(instructor, schedule):
-        offset = (s.day - schedule.start_date.weekday()) % 7
-        start = datetime.combine(schedule.start_date + timedelta(days=offset), time(s.hour))
+        start = datetime.combine(_first_date(schedule, s.day), time(s.hour))
         end = start + timedelta(hours=1)
+        # A midterm replaces that week's class, so the class is left out of that day.
+        skipped = [f"EXDATE:{e.date:%Y%m%d}T{s.hour:02d}0000" for e in exams
+                   if e.kind == MIDTERM and e.course_id == s.course_id
+                   and e.date.weekday() == s.day and e.hour == s.hour]
         lines += [
             "BEGIN:VEVENT",
             f"UID:session-{s.id}-schedule-{schedule.id}@cs5551-scheduler",
@@ -645,10 +787,39 @@ def instructor_calendar(instructor, schedule):
             f"DTSTART:{start:%Y%m%dT%H%M%S}",
             f"DTEND:{end:%Y%m%dT%H%M%S}",
             f"RRULE:FREQ=WEEKLY;UNTIL={until}",
+            *skipped,
             f"SUMMARY:{_ics_text(s.course.code)} {s.kind.title()}",
             f"LOCATION:{_ics_text(s.room.name)}",
             f"DESCRIPTION:{_ics_text(s.course.title)}",
             "END:VEVENT",
         ]
+    for e in exams:
+        start = datetime.combine(e.date, time(e.hour))
+        lines += [
+            "BEGIN:VEVENT",
+            f"UID:exam-{e.id}-schedule-{schedule.id}@cs5551-scheduler",
+            f"DTSTAMP:{stamp}",
+            f"DTSTART:{start:%Y%m%dT%H%M%S}",
+            f"DTEND:{start + timedelta(hours=e.hours):%Y%m%dT%H%M%S}",
+            f"SUMMARY:{_ics_text(e.course.code)} {e.label}",
+            f"LOCATION:{_ics_text(e.room.name)}",
+            f"DESCRIPTION:{_ics_text(e.course.title)}",
+            "END:VEVENT",
+        ]
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"
+
+
+def calendar_token(user, reset=False):
+    """The secret in the user's calendar subscription link. A reset breaks the old link."""
+    if reset or not user.calendar_token:
+        user.calendar_token = secrets.token_urlsafe(32)
+        db.session.commit()
+    return user.calendar_token
+
+
+def calendar_owner(token):
+    user = User.query.filter_by(calendar_token=token).first() if token else None
+    if user is None or user.role != INSTRUCTOR or user.is_locked:
+        raise NotFoundError("This calendar link does not exist or was replaced.")
+    return user

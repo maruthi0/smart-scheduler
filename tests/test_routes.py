@@ -390,6 +390,46 @@ def test_instructor_downloads_calendar(instructor_client, published):
     assert resp.mimetype == "text/calendar"
     assert "attachment" in resp.headers["Content-Disposition"]
     assert b"BEGIN:VEVENT" in resp.data
+
+
+def test_calendar_feed_needs_no_login_but_a_valid_link(client, published, instructor):
+    token = services.calendar_token(instructor)
+    resp = client.get(f"/calendar/{token}.ics")
+    assert resp.status_code == 200 and resp.mimetype == "text/calendar"
+    assert b"SUMMARY:CS5551 Lecture" in resp.data and b"Final exam" in resp.data
+    assert client.get("/calendar/not-a-real-link.ics").status_code == 404
+
+
+def test_instructor_subscribes_and_replaces_calendar_link(instructor_client, instructor):
+    resp = instructor_client.get("/instructor/")
+    token = services.calendar_token(instructor)
+    assert f"/calendar/{token}.ics".encode() in resp.data
+    assert b"calendar.google.com/calendar/render?cid=webcal" in resp.data
+    resp = instructor_client.post("/instructor/calendar/reset", follow_redirects=True)
+    assert b"old calendar link no longer works" in resp.data
+    assert instructor_client.get(f"/calendar/{token}.ics").status_code == 404
+
+
+def test_instructor_sees_and_clears_notifications(instructor_client, published):
+    resp = instructor_client.get("/instructor/")
+    assert b"The Fall 2026 schedule was published" in resp.data
+    assert b"1 new" in resp.data and b'class="count"' in resp.data
+    resp = instructor_client.post("/instructor/notifications/read", follow_redirects=True)
+    assert b"The Fall 2026 schedule was published" in resp.data
+    assert b"1 new" not in resp.data and b'class="count"' not in resp.data
+
+
+def test_coordinator_sees_generated_exams(coord_client, published):
+    resp = coord_client.get(f"/coordinator/schedules/{published.id}")
+    assert b"Midterm 1" in resp.data and b"Final exam" in resp.data
+
+
+def test_instructor_sees_exams(instructor_client, published):
+    assert b"CS5551 Final exam" in instructor_client.get("/instructor/").data
+    resp = instructor_client.get("/instructor/schedule")
+    assert b"Final exam" in resp.data and b'class="mine"' in resp.data
+
+
 def test_error_pages_are_rendered(coord_client):
     resp = coord_client.get("/coordinator/schedules/999")
     assert resp.status_code == 404 and b"Error 404" in resp.data

@@ -31,7 +31,8 @@
             <a href="{{ url_for('coordinator.requests') }}" {% if ep == 'coordinator.requests' %}aria-current="page"{% endif %}>Change requests</a>
             <a href="{{ url_for('coordinator.passwords') }}" {% if ep in ('coordinator.passwords', 'coordinator.reset_password') %}aria-current="page"{% endif %}>Passwords</a>
           {% else %}
-            <a href="{{ url_for('instructor.dashboard') }}" {% if ep in ('instructor.dashboard', 'instructor.preferences') %}aria-current="page"{% endif %}>My courses</a>
+            {% set unread = g.user.unread_notifications %}
+            <a href="{{ url_for('instructor.dashboard') }}" {% if ep in ('instructor.dashboard', 'instructor.preferences') %}aria-current="page"{% endif %}>My courses{% if unread %} <span class="count" aria-label="{{ unread }} unread notification{{ 's' if unread != 1 }}">{{ unread }}</span>{% endif %}</a>
             <a href="{{ url_for('instructor.schedule') }}" {% if ep == 'instructor.schedule' %}aria-current="page"{% endif %}>Timetable</a>
             <a href="{{ url_for('instructor.availability') }}" {% if ep == 'instructor.availability' %}aria-current="page"{% endif %}>Availability</a>
           {% endif %}

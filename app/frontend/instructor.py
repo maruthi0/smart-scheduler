@@ -23,10 +23,28 @@ def dashboard():
         workloads=services.workloads(),
         schedule=schedule,
         sessions=services.instructor_sessions(g.user, schedule) if schedule else [],
+        exams=services.instructor_exams(g.user, schedule) if schedule else [],
+        notifications=services.notifications(g.user),
+        feed_url=url_for("feeds.calendar", token=services.calendar_token(g.user),
+                         _external=True),
         my_requests=ChangeRequest.query.filter_by(instructor_id=g.user.id)
                                        .order_by(ChangeRequest.created_at.desc()).all(),
         days=DAYS,
     )
+
+
+@bp.post("/notifications/read")
+def read_notifications():
+    services.mark_notifications_read(g.user)
+    return redirect(url_for("instructor.dashboard"))
+
+
+@bp.post("/calendar/reset")
+def reset_calendar_link():
+    services.calendar_token(g.user, reset=True)
+    flash("Your old calendar link no longer works. Subscribe again with the new link.",
+          "success")
+    return redirect(url_for("instructor.dashboard", _anchor="calendar"))
 
 
 @bp.route("/courses/<int:course_id>/preferences", methods=["GET", "POST"])
@@ -69,6 +87,7 @@ def schedule():
         "instructor/schedule.html",
         schedule=published,
         grid=services.timetable_grid(published.sessions) if published else {},
+        exams=published.exams if published else [],
         days=DAYS, hours=HOURS,
     )
 

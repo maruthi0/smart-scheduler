@@ -22,4 +22,10 @@
     <p class="muted">Once a schedule is published, your weekly sessions appear here.</p>
   {% endif %}
 </section>
+{% if exams %}
+<section class="card">
+  <h2>Exams</h2>
+  {% include "_exams.html" %}
+</section>
+{% endif %}
 {% endblock %}

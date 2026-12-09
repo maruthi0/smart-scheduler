@@ -230,6 +230,7 @@ def view_schedule(schedule_id):
         schedule=schedule,
         grid=services.timetable_grid(schedule.sessions),
         soft=services.soft_report(schedule),
+        exams=schedule.exams,
         rooms=Room.query.order_by(Room.name).all(),
         days=DAYS, hours=HOURS,
     )

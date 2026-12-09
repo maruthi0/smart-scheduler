@@ -16,6 +16,7 @@ PERIODS = ("any", "morning", "afternoon")
 
 DRAFT, PUBLISHED, ARCHIVED = "draft", "published", "archived"
 PENDING, ACCEPTED, REJECTED = "pending", "accepted", "rejected"
+MIDTERM, FINAL = "midterm", "final"
 
 DEFAULT_MAX_HOURS = 12  # teaching hours a week an instructor can work, until a coordinator edits it
 LOCKED_HASH = "!"  # stored instead of a password hash; matches no password
@@ -30,6 +31,7 @@ class User(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False)
     max_hours = db.Column(db.Integer, nullable=False, default=DEFAULT_MAX_HOURS)
     must_change_password = db.Column(db.Boolean, nullable=False, default=False)
+    calendar_token = db.Column(db.String(64), unique=True)  # secret part of the calendar feed URL
 
     courses = db.relationship("Course", back_populates="instructor")
     unavailable = db.relationship("Unavailability", cascade="all, delete-orphan")
@@ -62,6 +64,10 @@ class User(db.Model):
     @property
     def is_coordinator(self):
         return self.role == COORDINATOR
+
+    @property
+    def unread_notifications(self):
+        return Notification.query.filter_by(user_id=self.id, read=False).count()
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -151,6 +157,8 @@ class Schedule(db.Model):
     )
     requests = db.relationship("ChangeRequest", back_populates="schedule",
                                cascade="all, delete-orphan")
+    exams = db.relationship("Exam", back_populates="schedule", cascade="all, delete-orphan",
+                            order_by="(Exam.date, Exam.hour, Exam.id)")
 
 
 class ScheduledSession(db.Model):
@@ -182,3 +190,33 @@ class ChangeRequest(db.Model):
     schedule = db.relationship("Schedule", back_populates="requests")
     session = db.relationship("ScheduledSession")
     instructor = db.relationship("User")
+
+
+class Exam(db.Model):
+    """A midterm (held in one of the course's class meetings) or a final (in finals week)."""
+    id = db.Column(db.Integer, primary_key=True)
+    schedule_id = db.Column(db.Integer, db.ForeignKey("schedule.id"), nullable=False)
+    course_id = db.Column(db.Integer, db.ForeignKey("course.id"), nullable=False)
+    room_id = db.Column(db.Integer, db.ForeignKey("room.id"), nullable=False)
+    kind = db.Column(db.String(10), nullable=False)  # MIDTERM or FINAL
+    number = db.Column(db.Integer, nullable=False, default=1)  # midterm 1, 2, ...
+    date = db.Column(db.Date, nullable=False)
+    hour = db.Column(db.Integer, nullable=False)  # start hour, 24h clock
+    hours = db.Column(db.Integer, nullable=False)  # length
+
+    schedule = db.relationship("Schedule", back_populates="exams")
+    course = db.relationship("Course")
+    room = db.relationship("Room")
+
+    @property
+    def label(self):
+        return f"Midterm {self.number}" if self.kind == MIDTERM else "Final exam"
+
+
+class Notification(db.Model):
+    """A message for one user, e.g. that a schedule was published."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    message = db.Column(db.String(300), nullable=False)
+    read = db.Column(db.Boolean, nullable=False, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.now, nullable=False)

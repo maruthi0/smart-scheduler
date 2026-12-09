@@ -14,6 +14,24 @@
 </div>
 {% endblock %}
 {% block content %}
+{% if notifications %}
+{% set unread = g.user.unread_notifications %}
+<section class="card" id="notifications">
+  <div class="row">
+    <h2>Notifications{% if unread %} <span class="badge pending">{{ unread }} new</span>{% endif %}</h2>
+    {% if unread %}
+    <form method="post" action="{{ url_for('instructor.read_notifications') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="button secondary">Mark all as read</button></form>
+    {% endif %}
+  </div>
+  <ul class="plain">
+    {% for n in notifications %}
+      <li><span>{% if not n.read %}<strong>{{ n.message }}</strong>{% else %}{{ n.message }}{% endif %}</span><small class="muted mono">{{ n.created_at.strftime('%Y-%m-%d %H:%M') }}</small></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 <section class="card">
   <div class="table-wrap">
   <table>
@@ -38,14 +56,22 @@
   {% if schedule %}
     <div class="row">
       <h2>My teaching schedule · {{ schedule.semester }}</h2>
-      <a class="button secondary" href="{{ url_for('instructor.calendar') }}">Add to my calendar (.ics)</a>
+      <a class="button secondary" href="{{ url_for('instructor.calendar') }}">Download .ics</a>
     </div>
-    <p class="muted">Download the .ics file and import it into Google Calendar (Settings → Import), Outlook or Apple Calendar.</p>
     <ul class="plain">
       {% for s in sessions %}
         <li><span><strong class="mono">{{ days[s.day] }} {{ '%02d:00' % s.hour }}</strong>&ensp;{{ s.course.code }} {{ s.kind }}</span><span class="muted">{{ s.room.name }}</span></li>
       {% else %}
         <li class="muted">You have no sessions in this schedule.</li>
+      {% endfor %}
+    </ul>
+    <h3>My exams</h3>
+    <p class="muted">Midterms are held in one of your regular class meetings. Finals are two hours long, in the week after classes end.</p>
+    <ul class="plain">
+      {% for e in exams %}
+        <li><span><strong class="mono">{{ e.date.strftime('%a %d %b') }} · {{ '%02d:00' % e.hour }}–{{ '%02d:00' % (e.hour + e.hours) }}</strong>&ensp;{{ e.course.code }} {{ e.label }}</span><span class="muted">{{ e.room.name }}</span></li>
+      {% else %}
+        <li class="muted">You have no exams in this schedule.</li>
       {% endfor %}
     </ul>
     <h3>Suggest a change</h3>
@@ -64,6 +90,20 @@
     <h2>My teaching schedule</h2>
     <p class="muted">The coordinators have not published a schedule yet.</p>
   {% endif %}
+</section>
+
+{% set webcal = feed_url|replace('https://', 'webcal://')|replace('http://', 'webcal://') %}
+<section class="card" id="calendar">
+  <h2>Keep your calendar in sync</h2>
+  <p class="muted">Subscribe once and your calendar follows the published schedule: moved classes, a newly published schedule and exam dates appear by themselves. Google Calendar checks the link every few hours.</p>
+  <label>Your private calendar link <input type="text" readonly value="{{ feed_url }}" aria-describedby="calendar-note"></label>
+  <div class="form-actions">
+    <a class="button" href="https://calendar.google.com/calendar/render?cid={{ webcal|urlencode }}" target="_blank" rel="noopener">Subscribe in Google Calendar</a>
+    <a class="button secondary" href="{{ webcal }}">Outlook or Apple Calendar</a>
+    <form method="post" action="{{ url_for('instructor.reset_calendar_link') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="button secondary" data-confirm="Make a new link? Calendars subscribed to the old link stop updating.">Make a new link</button></form>
+  </div>
+  <p class="muted" id="calendar-note"><small>Anyone with this link can see your teaching schedule, so keep it private, and make a new link if it leaks. Google can only reach the link when the app runs on a public address (e.g. the deployed site), not on 127.0.0.1.</small></p>
 </section>
 
 {% if my_requests %}
