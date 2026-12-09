@@ -293,3 +293,10 @@ def test_post_with_csrf_token_is_accepted(csrf_app):
     response = client.post(
         "/login", data={"username": "smith", "password": "secret123", "csrf_token": token})
     assert response.status_code == 302
+
+
+def test_username_with_nul_is_refused_without_touching_the_database(client, instructor):
+    # PostgreSQL cannot store or even search for NUL, so this used to be a server error there.
+    resp = client.post("/login", data={"username": "smi\x00th", "password": "secret123"})
+    assert resp.status_code == 200 and b"Invalid username or password" in resp.data
+    assert LoginAttempt.query.count() == 0

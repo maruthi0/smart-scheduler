@@ -144,7 +144,11 @@ def test_unavailability_parser_fuzz(app, instructor, slots):
 
 # --- 4. Calendar export (course text inside an .ics file) ----------------------------------
 
-@given(title=st.text(max_size=60), room=st.text(max_size=30))
+# Written straight to the database (past the validators), so only text PostgreSQL can store: no NUL.
+storable = st.characters(blacklist_characters="\x00")
+
+
+@given(title=st.text(storable, max_size=60), room=st.text(storable, max_size=30))
 @example(title="X\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nSUMMARY:Fake", room="R")
 def test_calendar_text_cannot_inject_lines(published, instructor, title, room):
     Course.query.filter_by(code="CS5551").one().title = title

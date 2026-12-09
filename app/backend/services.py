@@ -118,6 +118,8 @@ def authenticate(username, password):
     # shortcut: counts per username, so someone can briefly lock out a known username;
     # also count per client address if that becomes a problem.
     username = (username or "").strip()[:80]
+    if "\x00" in username:  # no account has one, and PostgreSQL cannot even search for it
+        return None
     now = datetime.now()
     attempt = db.session.get(LoginAttempt, username)
     if attempt and now - attempt.last_failure >= LOGIN_LOCKOUT:
@@ -278,7 +280,7 @@ def import_courses(rows):
         enrollment = _int(row.get("enrollment"), "Enrollment", 1, 2000)
         lecture_hours, lab_hours = _hours(row.get("lecture_hours") or 0,
                                           row.get("lab_hours") or 0)
-        username = (row.get("instructor_username") or "").strip()
+        username = _text(row.get("instructor_username"), "Instructor username", 80, required=False)
         instructor = None
         if username:
             instructor = User.query.filter_by(username=username).first()
@@ -819,7 +821,8 @@ def calendar_token(user, reset=False):
 
 
 def calendar_owner(token):
-    user = User.query.filter_by(calendar_token=token).first() if token else None
+    valid = token and "\x00" not in token  # PostgreSQL cannot search for NUL
+    user = User.query.filter_by(calendar_token=token).first() if valid else None
     if user is None or user.role != INSTRUCTOR or user.is_locked:
         raise NotFoundError("This calendar link does not exist or was replaced.")
     return user

@@ -440,3 +440,8 @@ def test_error_pages_are_rendered(coord_client):
 def test_forbidden_page_is_rendered(instructor_client):
     resp = instructor_client.get("/coordinator/")
     assert resp.status_code == 403 and b"No access" in resp.data
+
+
+def test_calendar_link_with_nul_is_not_found(client, instructor):
+    services.calendar_token(instructor)
+    assert client.get("/calendar/abc%00def.ics").status_code == 404  # was a 500 on PostgreSQL

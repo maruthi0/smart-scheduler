@@ -803,3 +803,10 @@ def test_import_command_reports_unreadable_csv(app, tmp_path, content):
     result = app.test_cli_runner().invoke(args=["import-rooms", str(path)])
     assert result.exit_code == 1 and "not a valid UTF-8 CSV file" in result.output
     assert Room.query.count() == 0
+
+
+def test_course_import_rejects_nul_in_instructor_username(catalog):
+    row = {"code": "CS9000", "title": "T", "enrollment": "10", "lecture_hours": "1",
+           "lab_hours": "0", "instructor_username": "smi\x00th"}
+    with pytest.raises(ValidationError, match="invalid character"):
+        services.import_courses([row])

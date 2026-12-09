@@ -71,7 +71,7 @@ Measured with a script over `app/` (8 Dec 2026). Fill in the last column in the 
 | `models.CoursePreference.lecture_hours`, `lab_hours` | Columns written with defaults but never read. | Dead data: a reader may think instructors still set hours (they do not, since Sprint 2). | Discuss: remove or keep for history |
 | `services._int`: `int(value)` | Accepts `"1_000"` and non-ASCII digits (`"٣"` = 3). | Harmless but surprising; most forms send ASCII digits. | Probably keep |
 
-Bugs already found and fixed this sprint by **fuzzing** are listed in `docs/fuzzing.md` (4 bugs) and
+Bugs already found and fixed this sprint by **fuzzing** are listed in `docs/fuzzing.md` (5 bugs) and
 need not be repeated here, but the team may mention them as evidence that testing found what review
 missed.
 
