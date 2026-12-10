@@ -32,7 +32,7 @@ def clean_env(monkeypatch):
 def csrf_app():
     app = create_app({**BASE, "SECRET_KEY": "test"})
     with app.app_context():
-        services.register_user("smith", "secret123", INSTRUCTOR)
+        services.register_user("smith", "secret1234", INSTRUCTOR)
         yield app
     _close(app)
 
@@ -75,7 +75,9 @@ def test_existing_database_gains_hour_limit_and_keeps_users(clean_env, tmp_path)
     config = {**BASE, "SECRET_KEY": "test",
               "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path.as_posix()}"}
     app = create_app(config)
-    create_app(config)  # a second start must not try to add the column again
+    second = create_app(config)  # a second start must not try to add the column again
+    with second.app_context():
+        db.engine.dispose()  # it shares the file with `app`, so only its connections close
     with app.app_context():
         user = User.query.one()
         assert (user.username, user.max_hours) == ("old", DEFAULT_MAX_HOURS)
@@ -91,7 +93,7 @@ def _bad_login(client, username="smith"):
 def test_login_locked_after_repeated_failures(client, instructor):
     for _ in range(services.MAX_LOGIN_FAILURES):
         assert b"Invalid username or password" in _bad_login(client).data
-    resp = client.post("/login", data={"username": "smith", "password": "secret123"})
+    resp = client.post("/login", data={"username": "smith", "password": "secret1234"})
     assert resp.status_code == 429 and b"Too many failed attempts" in resp.data
 
 
@@ -101,7 +103,7 @@ def test_login_works_again_after_lockout_expires(client, instructor):
     attempt = db.session.get(LoginAttempt, "smith")
     attempt.last_failure = datetime.now() - services.LOGIN_LOCKOUT - timedelta(seconds=1)
     db.session.commit()
-    resp = client.post("/login", data={"username": "smith", "password": "secret123"})
+    resp = client.post("/login", data={"username": "smith", "password": "secret1234"})
     assert resp.status_code == 302
     assert db.session.get(LoginAttempt, "smith") is None
 
@@ -110,7 +112,7 @@ def test_successful_login_clears_failures(client, instructor):
     for _ in range(services.MAX_LOGIN_FAILURES - 1):
         _bad_login(client)
     assert client.post("/login", data={"username": "smith",
-                                       "password": "secret123"}).status_code == 302
+                                       "password": "secret1234"}).status_code == 302
     assert db.session.get(LoginAttempt, "smith") is None
 
 
@@ -124,7 +126,7 @@ def test_unknown_username_is_throttled_the_same_way(client, app):
 def test_malicious_username_cannot_bypass_login(client, instructor):
     response = client.post("/login", data={
         "username": "' OR 1=1 --",
-        "password": "secret123",
+        "password": "secret1234",
     })
 
     assert response.status_code == 200
@@ -146,7 +148,7 @@ def _must_change(user):
     db.session.commit()
 
 
-def _change(client, current="secret123", new="a-new-password", confirm=None):
+def _change(client, current="secret1234", new="a-new-password", confirm=None):
     return client.post("/password", data={"current_password": current, "new_password": new,
                                           "confirm_password": confirm or new},
                        follow_redirects=True)
@@ -174,13 +176,13 @@ def test_can_log_out_during_forced_password_change(client, instructor):
 
 @pytest.mark.parametrize("current,new,confirm,message", [
     ("wrong-password", "a-new-password", None, b"current password is incorrect"),
-    ("secret123", "short", None, b"10 to 128 characters"),
-    ("secret123", "x" * 129, None, b"10 to 128 characters"),
-    ("secret123", "a-new-password", "different-password", b"do not match"),
+    ("secret1234", "short", None, b"10 to 128 characters"),
+    ("secret1234", "x" * 129, None, b"10 to 128 characters"),
+    ("secret1234", "a-new-password", "different-password", b"do not match"),
 ])
 def test_change_password_validation(instructor_client, instructor, current, new, confirm, message):
     assert message in _change(instructor_client, current, new, confirm).data
-    assert services.authenticate("smith", "secret123") == instructor
+    assert services.authenticate("smith", "secret1234") == instructor
 
 
 def test_new_password_must_differ(client, instructor):
@@ -214,7 +216,7 @@ def test_locked_account_loses_its_open_session(instructor_client, instructor):
 def test_coordinator_resets_a_password(coord_client, instructor):
     resp = coord_client.post(f"/coordinator/accounts/{instructor.id}/reset-password")
     temporary = re.search(r'class="mono"><strong>([^<]+)<', resp.get_data(as_text=True)).group(1)
-    assert services.authenticate("smith", "secret123") is None
+    assert services.authenticate("smith", "secret1234") is None
     assert services.authenticate("smith", temporary) == instructor
     assert instructor.must_change_password
     assert resp.headers["Cache-Control"] == "no-store"
@@ -235,7 +237,7 @@ def test_coordinator_cannot_reset_own_or_locked_account(coord_client, coordinato
 def test_instructor_cannot_reset_passwords(instructor_client, other_instructor):
     url = f"/coordinator/accounts/{other_instructor.id}/reset-password"
     assert instructor_client.post(url).status_code == 403
-    assert services.authenticate("jones", "secret123") == other_instructor
+    assert services.authenticate("jones", "secret1234") == other_instructor
 
 
 # Headers and sessions
@@ -260,7 +262,7 @@ def test_logged_in_pages_are_not_cached(instructor_client):
 
 def test_session_expires_after_idle_time(client, app, instructor):
     assert app.config["PERMANENT_SESSION_LIFETIME"] == timedelta(hours=2)
-    resp = client.post("/login", data={"username": "smith", "password": "secret123"})
+    resp = client.post("/login", data={"username": "smith", "password": "secret1234"})
     assert "Expires=" in resp.headers["Set-Cookie"]
 
 
@@ -282,7 +284,7 @@ def test_delete_prompt_cannot_run_a_crafted_name(coord_client, app):
 # AC 16.2
 def test_post_without_csrf_token_is_rejected(csrf_app):
     response = csrf_app.test_client().post(
-        "/login", data={"username": "smith", "password": "secret123"})
+        "/login", data={"username": "smith", "password": "secret1234"})
     assert response.status_code == 400
 
 
@@ -291,12 +293,22 @@ def test_post_with_csrf_token_is_accepted(csrf_app):
     page = client.get("/login").get_data(as_text=True)
     token = re.search(r'name="csrf_token" value="([^"]+)"', page).group(1)
     response = client.post(
-        "/login", data={"username": "smith", "password": "secret123", "csrf_token": token})
+        "/login", data={"username": "smith", "password": "secret1234", "csrf_token": token})
     assert response.status_code == 302
 
 
 def test_username_with_nul_is_refused_without_touching_the_database(client, instructor):
     # PostgreSQL cannot store or even search for NUL, so this used to be a server error there.
-    resp = client.post("/login", data={"username": "smi\x00th", "password": "secret123"})
+    resp = client.post("/login", data={"username": "smi\x00th", "password": "secret1234"})
     assert resp.status_code == 200 and b"Invalid username or password" in resp.data
     assert LoginAttempt.query.count() == 0
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("postgres://u:p@h/db", "postgresql+psycopg://u:p@h/db"),  # Heroku/Render style
+    ("postgresql://u:p@h/db", "postgresql+psycopg://u:p@h/db"),
+    ("sqlite:///x.db", "sqlite:///x.db"),
+])
+def test_database_urls_use_the_psycopg3_driver(url, expected):
+    from app.config import _with_driver
+    assert _with_driver(url) == expected

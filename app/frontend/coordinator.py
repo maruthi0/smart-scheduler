@@ -119,7 +119,7 @@ def import_csv():
                 flash("CSV files must use UTF-8 encoding.", "error")
             except csv.Error as e:
                 flash(f"This is not a valid CSV file ({e}).", "error")
-            except ValidationError as e:
+            except (ValidationError, ConflictError) as e:
                 flash(str(e), "error")
             else:
                 flash(f"Imported {len(imported)} {import_type}.", "success")
@@ -230,6 +230,7 @@ def view_schedule(schedule_id):
         schedule=schedule,
         grid=services.timetable_grid(schedule.sessions),
         soft=services.soft_report(schedule),
+        problems=services.hard_problems(schedule),
         exams=schedule.exams,
         rooms=Room.query.order_by(Room.name).all(),
         days=DAYS, hours=HOURS,
@@ -273,7 +274,11 @@ def requests():
 @bp.post("/requests/<int:request_id>/respond")
 def respond(request_id):
     f = request.form
-    accept = f.get("decision") == "accept"
+    decision = f.get("decision")
+    if decision not in ("accept", "reject"):  # never reject a request by accident
+        flash("Choose Accept or Reject.", "error")
+        return redirect(url_for("coordinator.requests"))
+    accept = decision == "accept"
     _run(lambda: services.respond_change_request(request_id, accept, f.get("response")),
          "Request accepted." if accept else "Request rejected.")
     return redirect(url_for("coordinator.requests"))
