@@ -114,6 +114,8 @@ Register the app with each provider. The redirect URL is `<site>/instructor/cale
 - **Google:** in Google Cloud Console, enable the *Google Calendar API*. Configure the OAuth consent screen with the scopes `openid`, `email` and `.../auth/calendar.app.created`, and add the instructors as test users while the app is in testing. Create an OAuth client of type *Web application* with the redirect URL above, then set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 - **Microsoft:** in Microsoft Entra admin center, go to *App registrations* and create a new registration, choosing who may sign in (this sets `MICROSOFT_TENANT`). Add a *Web* platform with the redirect URL above. Add the delegated Microsoft Graph permissions `Calendars.ReadWrite`, `offline_access`, `openid` and `email`. Create a client secret, then set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
 
+> **Trying Google Calendar sync?** Our Google Cloud app is in *Testing* mode, so Google lets in only the accounts on its test-user list. Anyone else sees *Error 403: access_denied*. Send your Google account's email to XtahBX, who manages the Google Cloud project, and wait to be added before you click *Connect Google Calendar*. While the app stays in Testing, Google also ends the connection after 7 days; click *Connect again* on the dashboard when that happens.
+
 A provider's button appears on the instructor dashboard only when both of its settings are set. After a publish, the sync runs in a background thread, so the coordinator never waits for Google or Microsoft. If a sync fails (for example, the service is down or access was withdrawn), the instructor's dashboard shows the reason, with *Update now* or *Connect again*.
 
 ## Database
