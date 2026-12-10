@@ -104,9 +104,15 @@ def sync_calendar(provider):
 
 @bp.post("/calendar/<provider>/disconnect")
 def disconnect_calendar(provider):
-    calendar_sync.disconnect(g.user, provider)
-    flash(f'Disconnected. The "{calendar_sync.CALENDAR_NAME}" calendar was removed from '
-          "that account.", "success")
+    if calendar_sync.disconnect(g.user, provider):
+        flash(f'Disconnected. The "{calendar_sync.CALENDAR_NAME}" calendar was removed from '
+              "that account.", "success")
+    else:
+        # Not provider(): that refuses services whose credentials were since removed.
+        label = calendar_sync.label(provider)
+        flash(f'Disconnected, but the app could not delete the "{calendar_sync.CALENDAR_NAME}" '
+              f"calendar from your {label} account. Delete it yourself in {label}'s calendar "
+              "settings.", "error")
     return _back_to_calendar()
 
 

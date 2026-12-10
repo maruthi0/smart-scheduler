@@ -363,8 +363,9 @@ def test_disconnect_works_even_when_the_service_is_down(published, instructor, i
                                                         fake):
     link(instructor_client)
     fake.down = True
-    instructor_client.post("/instructor/calendar/google/disconnect")
+    page = instructor_client.post("/instructor/calendar/google/disconnect", follow_redirects=True)
     assert CalendarConnection.query.count() == 0
+    assert b"could not delete" in page.data and b"was removed" not in page.data
 
 
 def test_sync_and_disconnect_need_a_connection(instructor_client, fake):
@@ -533,8 +534,12 @@ def test_calendar_delete_errors_do_not_block_disconnecting(published, instructor
                                                            instructor_client, fake, provider):
     link(instructor_client, provider)
     fake.errors.append(("DELETE", r"/calendars/", 500))
-    instructor_client.post(f"/instructor/calendar/{provider}/disconnect")
+    page = instructor_client.post(f"/instructor/calendar/{provider}/disconnect",
+                                  follow_redirects=True)
     assert CalendarConnection.query.count() == 0
+    assert b"could not delete" in page.data
+    # A failed delete must not skip revoking Google's access.
+    assert bool(fake.made("POST", "revoke")) == (provider == "google")
 
 
 def test_disconnecting_outlook_revokes_nothing(published, instructor, instructor_client, fake):
@@ -547,8 +552,9 @@ def test_disconnecting_before_any_calendar_exists(published, instructor, instruc
     fake.errors.append(("POST", r"/calendars$", 500))
     link(instructor_client)
     assert connection(instructor).calendar_id is None
-    instructor_client.post("/instructor/calendar/google/disconnect")
+    page = instructor_client.post("/instructor/calendar/google/disconnect", follow_redirects=True)
     assert not fake.made("DELETE", "/calendars/") and CalendarConnection.query.count() == 0
+    assert b"was removed" in page.data  # nothing was made, so nothing is left behind
 
 
 def test_background_failures_are_logged_not_raised(app, monkeypatch, caplog):

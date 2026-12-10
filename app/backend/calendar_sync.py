@@ -91,6 +91,12 @@ def provider(name):
     return found
 
 
+def label(name):
+    """The provider's display name, even if its credentials are no longer configured."""
+    found = _providers().get(name)
+    return found.label if found else name
+
+
 def available(user):
     """[{"provider": Provider, "connection": CalendarConnection or None}] for the dashboard."""
     linked = {c.provider: c for c in CalendarConnection.query.filter_by(user_id=user.id)}
@@ -235,21 +241,30 @@ def complete_authorization(user, provider_name, pending, args, redirect_uri):
 
 
 def disconnect(user, provider_name):
-    """Remove the app's calendar from the account (best effort) and forget the tokens."""
+    """Remove the app's calendar from the account (best effort) and forget the tokens.
+
+    Returns False when the app made a calendar but could not delete it (e.g. the login had
+    expired), so the person can be told to remove it themselves; True otherwise.
+    """
     conn = CalendarConnection.query.filter_by(user_id=user.id, provider=provider_name).first()
     if conn is None:
         raise NotFoundError("This calendar is not connected.")
-    try:
-        api = _api(conn)
-        if conn.calendar_id:
-            api.delete_calendar(conn.calendar_id)
-        if conn.provider == "google":
+    removed = not conn.calendar_id
+    if conn.calendar_id:
+        try:
+            _api(conn).delete_calendar(conn.calendar_id)
+            removed = True
+        except (CalendarSyncError, NotFoundError):
+            pass  # the account may already be gone; the link is removed here regardless
+    if conn.provider == "google":
+        try:
             _request("POST", "https://oauth2.googleapis.com/revoke",
                      form={"token": _decrypt(conn.refresh_token)})
-    except (CalendarSyncError, NotFoundError):
-        pass  # the account may already be gone; the link is removed here regardless
+        except (CalendarSyncError, NotFoundError):
+            pass  # an expired or already-revoked token needs no revoking
     db.session.delete(conn)
     db.session.commit()
+    return removed
 
 
 # --- Calendar APIs -----------------------------------------------------------------------------
