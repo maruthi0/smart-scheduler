@@ -21,7 +21,7 @@ python run.py
 
 The app will not start until `SECRET_KEY` is set in `.env` (see [Configuration](#configuration)).
 
-Open <http://127.0.0.1:5000>. After `seed`, the demo logins are `coord` (coordinator) and `smith`, `jones`, `lee`, `patel`, `nguyen`, `brown` (instructors). Their password is `DEMO_PASSWORD` from `.env` (`password` by default).
+Open <http://127.0.0.1:5000>. After `seed`, the demo logins are `coord` (coordinator) and `smith`, `jones`, `lee`, `patel`, `nguyen`, `brown` (instructors). Their password is `DEMO_PASSWORD` from `.env` (`demo-password` by default).
 
 ## Accounts
 
@@ -95,10 +95,64 @@ All settings come from environment variables. `run.py` loads them from `.env`. C
 | `SECRET_KEY` | yes | Signs the login session cookie. Generate with `python -c "import secrets; print(secrets.token_hex(32))"` | none |
 | `FLASK_DEBUG` | no | `1` for auto-reload and debugger (local only) | `0` |
 | `DATABASE_URL` | no | Database connection string, e.g. `postgresql://scheduler:PASSWORD@localhost:5432/scheduler` | SQLite file `instance/scheduler.db` |
-| `DEMO_PASSWORD` | no | Password of the seeded demo accounts | `password` |
+| `DEMO_PASSWORD` | no | Password of the seeded demo accounts | `demo-password` |
 | `SESSION_COOKIE_SECURE` | no | `1` when served over HTTPS | `0` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Turn on "Connect Google Calendar" (see below) | off |
+| `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | no | Turn on "Connect Outlook" (see below) | off |
+| `MICROSOFT_TENANT` | no | `common` (any Microsoft account), `organizations`, or one tenant such as `umsystem.edu` | `common` |
+| `CALENDAR_TIMEZONE` | no | Time zone of the class times, as an IANA name | `America/Chicago` |
+| `PUBLIC_URL` | no | The site's public address, e.g. `https://smart-scheduler.onrender.com`. Set it on Render, where Flask sees `http://` behind the proxy and would build the wrong OAuth redirect URL | none |
 
 All forms are protected against CSRF (Flask-WTF), the session cookie uses `SameSite=Lax`, and every response carries security headers, including a Content-Security-Policy that forbids inline scripts. Put page scripts in `app/frontend/static/app.js`.
+
+### Calendar accounts (OAuth)
+
+Instructors can connect a Google or Microsoft account. The app then creates a **Teaching schedule** calendar there and keeps it up to date: it changes within seconds of a publish, a moved class or a course changing instructor, not hours later as with the subscription link. The app writes only to that calendar, and refresh tokens are encrypted in the database with a key derived from `SECRET_KEY`. If you change `SECRET_KEY`, instructors must connect again. The code is in `app/backend/calendar_sync.py`.
+
+A provider's button appears on the instructor dashboard only when both of its settings are set. After a publish, the sync runs in a background thread, so the coordinator never waits for Google or Microsoft. If a sync fails (for example, the service is down or access was withdrawn), the instructor's dashboard shows the reason, with *Update now* or *Connect again*.
+
+You can use the team's credentials (option 1) or register your own apps (option 2). Either way, the four values go in your own `.env`, which git ignores. Never put them in `.env.example`, which is public, or in an issue, pull request or commit. Run the app at `http://localhost:5000`, not `127.0.0.1`: the app builds the redirect URL from the address in your browser, and only the `localhost` one is registered.
+
+#### Option 1: use the team's credentials
+
+Ask XtahBX privately for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
+
+Google Calendar: our Google Cloud app is in *Testing* mode, so Google lets in only the accounts on its test-user list. Anyone else sees *Error 403: access_denied*. Send XtahBX the email of the Google account you will connect, and wait to be added before you click *Connect Google Calendar*. While the app stays in Testing, Google also ends the connection after 7 days; click *Connect again* on the dashboard when that happens.
+
+#### Option 2: register your own apps
+
+Both are free. The redirect URL is `<site>/instructor/calendar/<provider>/callback`. For local testing that is:
+
+- `http://localhost:5000/instructor/calendar/google/callback`
+- `http://localhost:5000/instructor/calendar/microsoft/callback`
+
+For a deployed site, also register the `https://` version with the site's address, and set `PUBLIC_URL` to that address.
+
+**Google** (any Google account):
+
+1. In [Google Cloud Console](https://console.cloud.google.com), create a project and select it.
+2. Under *APIs & Services → Library*, find **Google Calendar API** and click *Enable*.
+3. Open *Google Auth Platform* (the OAuth consent screen) and click *Get started*. Enter an app name and your email, and choose the **External** audience.
+4. Under *Data Access*, add the scopes `openid`, `.../auth/userinfo.email` and `https://www.googleapis.com/auth/calendar.app.created`. If the last one is not listed, paste it under *Manually add scopes*.
+5. Under *Audience → Test users*, add every Google account you will connect with, your own included.
+6. Under *Clients*, create an OAuth client of type **Web application** and add the Google redirect URL above.
+7. Copy the client ID and client secret into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+When you connect, Google lists each permission with its own checkbox. **Tick the calendar one.** If you leave it unticked, the connection succeeds but every update fails with *HTTP 403*. A 403 also means the Calendar API from step 2 is not enabled. To be asked again, remove the app at <https://myaccount.google.com/permissions>, then connect again.
+
+**Microsoft** (Outlook.com, Hotmail and work or school accounts):
+
+1. You need a Microsoft Entra directory. A personal Microsoft account alone has none, and every page of the Entra admin center fails with a 401 error. Create a [free Azure account](https://azure.microsoft.com/free) with your personal account (it asks for a card to verify you, but app registrations cost nothing), or use a school account if your school lets students register apps.
+2. In the [Entra admin center](https://entra.microsoft.com), go to *App registrations → New registration*. Under *Supported account types*, choose **Accounts in any organizational directory and personal Microsoft accounts**. Under *Redirect URI*, choose **Web** and enter the Microsoft redirect URL above.
+3. Under *API permissions → Add a permission → Microsoft Graph → Delegated permissions*, add `Calendars.ReadWrite`, `offline_access`, `openid` and `email`.
+4. Under *Certificates & secrets*, create a client secret. Copy its **Value** right away, because it is shown only once; the *Secret ID* is not the secret.
+5. From *Overview*, copy the **Application (client) ID** into `MICROSOFT_CLIENT_ID`; the *Object ID* next to it looks similar but is wrong. Put the secret value in `MICROSOFT_CLIENT_SECRET` and set `MICROSOFT_TENANT=common`.
+
+If you made the registration with a different account type, change it to allow personal accounts. Otherwise, signing in with a personal account fails with *unauthorized_client: … not enabled for consumers* or *does not exist in tenant 'Microsoft Services'*. To change it, open *Manifest*, set `"requestedAccessTokenVersion": 2` inside the `api` block, and **save**. Then set `"signInAudience": "AzureADandPersonalMicrosoftAccount"` and save again. Microsoft rejects the change if you make both edits in one save. To allow only one school's accounts instead, keep the single-tenant registration and set `MICROSOFT_TENANT` to that school's domain, such as `umsystem.edu`.
+
+Client secrets expire after 6 to 24 months. When yours does, updates fail with a sign-in error; create a new secret and update `.env`.
+
+After changing `.env`, restart the app.
 
 ## Database
 

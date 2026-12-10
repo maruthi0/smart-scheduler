@@ -25,6 +25,10 @@ NEW_USER_COLUMNS = {
     "calendar_token": "VARCHAR(64)",
 }
 
+# Retired in Sprint 3 (hours live on Course). Older databases still have them as NOT NULL
+# without a database default, which would make every new preference row fail to insert.
+RETIRED_COLUMNS = {"course_preference": ("lecture_hours", "lab_hours")}
+
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
     "font-src https://fonts.gstatic.com; img-src 'self' data:; object-src 'none'; "
@@ -39,6 +43,11 @@ def _add_missing_columns():
     for name, definition in NEW_USER_COLUMNS.items():
         if name not in existing:
             db.session.execute(text(f'ALTER TABLE "user" ADD COLUMN {name} {definition}'))
+    for table, columns in RETIRED_COLUMNS.items():
+        existing = {c["name"] for c in inspect(db.engine).get_columns(table)}
+        for name in columns:
+            if name in existing:
+                db.session.execute(text(f"ALTER TABLE {table} DROP COLUMN {name}"))
     db.session.commit()
 
 
@@ -96,7 +105,7 @@ def create_app(config=None):
         rows = read_csv(path, ("username", "password", "role"))
         try:
             locked = services.sync_accounts(rows, reset_passwords)
-        except services.ValidationError as e:
+        except (services.ValidationError, services.ConflictError) as e:
             raise click.ClickException(str(e))
         click.echo(f"Loaded {len(rows)} account(s). Locked: {', '.join(locked) or 'none'}.")
 
@@ -121,7 +130,7 @@ def create_app(config=None):
         try:
             rows = read_csv(path, ("username", "password", "full_name", "max_hours"))
             users = services.import_instructors(rows)
-        except services.ValidationError as e:
+        except (services.ValidationError, services.ConflictError) as e:
             raise click.ClickException(str(e))
         click.echo(f"Imported {len(users)} instructor(s).")
 
@@ -133,7 +142,7 @@ def create_app(config=None):
         try:
             rows = read_csv(path, ("name", "capacity", "room_type"))
             rooms = services.import_rooms(rows)
-        except services.ValidationError as e:
+        except (services.ValidationError, services.ConflictError) as e:
             raise click.ClickException(str(e))
         click.echo(f"Imported {len(rooms)} room(s).")
 
@@ -146,7 +155,7 @@ def create_app(config=None):
             rows = read_csv(path, ("code", "title", "enrollment", "lecture_hours",
                                    "lab_hours", "instructor_username"))
             courses = services.import_courses(rows)
-        except services.ValidationError as e:
+        except (services.ValidationError, services.ConflictError) as e:
             raise click.ClickException(str(e))
         click.echo(f"Imported {len(courses)} course(s).")
 

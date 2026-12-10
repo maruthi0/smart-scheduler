@@ -104,7 +104,7 @@ def test_import_rooms_fuzz(app, rows):
 
 @given(rows=st.lists(st.fixed_dictionaries(
     {"username": cell, "password": cell, "full_name": cell, "max_hours": cell}), max_size=4))
-@example(rows=[{"username": "u" * 81, "password": "secret123", "full_name": "", "max_hours": ""}])
+@example(rows=[{"username": "u" * 81, "password": "secret1234", "full_name": "", "max_hours": ""}])
 def test_import_instructors_fuzz(app, coordinator, rows):
     _check_import(services.import_instructors, rows)
 
@@ -144,8 +144,9 @@ def test_unavailability_parser_fuzz(app, instructor, slots):
 
 # --- 4. Calendar export (course text inside an .ics file) ----------------------------------
 
-# Written straight to the database (past the validators), so only text PostgreSQL can store: no NUL.
-storable = st.characters(blacklist_characters="\x00")
+# Written straight to the database (past the validators), so only text PostgreSQL can store: no
+# NUL, and no lone surrogates (Cs), which are not valid UTF-8 and which no browser can send.
+storable = st.characters(blacklist_categories=("Cs",), blacklist_characters="\x00")
 
 
 @given(title=st.text(storable, max_size=60), room=st.text(storable, max_size=30))

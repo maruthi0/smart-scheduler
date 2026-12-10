@@ -1,7 +1,8 @@
 """Instructor pages: preferences, read-only timetable, change requests, calendar."""
-from flask import Blueprint, Response, flash, g, redirect, render_template, request, url_for
+from flask import (Blueprint, Response, current_app, flash, g, redirect, render_template, request,
+                   session, url_for)
 
-from ..backend import services
+from ..backend import calendar_sync, services
 from .auth import require_role
 from ..backend.models import INSTRUCTOR, PERIODS, ROOM_TYPES, ChangeRequest, Course
 from ..backend.services import DAYS, HOURS, ValidationError
@@ -27,6 +28,7 @@ def dashboard():
         notifications=services.notifications(g.user),
         feed_url=url_for("feeds.calendar", token=services.calendar_token(g.user),
                          _external=True),
+        calendar_accounts=calendar_sync.available(g.user),
         my_requests=ChangeRequest.query.filter_by(instructor_id=g.user.id)
                                        .order_by(ChangeRequest.created_at.desc()).all(),
         days=DAYS,
@@ -45,6 +47,73 @@ def reset_calendar_link():
     flash("Your old calendar link no longer works. Subscribe again with the new link.",
           "success")
     return redirect(url_for("instructor.dashboard", _anchor="calendar"))
+
+
+def _oauth_redirect_uri(provider):
+    # Must match the redirect URI registered with Google / Microsoft exactly.
+    path = url_for("instructor.calendar_callback", provider=provider)
+    public = current_app.config.get("PUBLIC_URL", "").rstrip("/")
+    return public + path if public else url_for("instructor.calendar_callback",
+                                                provider=provider, _external=True)
+
+
+def _back_to_calendar():
+    return redirect(url_for("instructor.dashboard", _anchor="calendar"))
+
+
+# A link, not a form: the CSP's form-action 'self' would block a form that redirects to Google.
+@bp.get("/calendar/<provider>/connect")
+def connect_calendar(provider):
+    url, pending = calendar_sync.begin_authorization(provider, _oauth_redirect_uri(provider))
+    session["calendar_oauth"] = pending
+    return redirect(url)
+
+
+@bp.get("/calendar/<provider>/callback")
+def calendar_callback(provider):
+    pending = session.pop("calendar_oauth", None)
+    try:
+        conn = calendar_sync.complete_authorization(
+            g.user, provider, pending, request.args, _oauth_redirect_uri(provider))
+    except ValidationError as e:
+        flash(str(e), "error")
+    else:
+        label = calendar_sync.provider(provider).label
+        if conn.last_error:
+            flash(f"{label} is connected, but the first update failed: {conn.last_error}",
+                  "error")
+        else:
+            flash(f'{label} is connected. Your classes and exams are in its '
+                  f'"{calendar_sync.CALENDAR_NAME}" calendar.', "success")
+    return _back_to_calendar()
+
+
+@bp.post("/calendar/<provider>/sync")
+def sync_calendar(provider):
+    conn = next((a["connection"] for a in calendar_sync.available(g.user)
+                 if a["provider"].name == provider and a["connection"]), None)
+    if conn is None:
+        raise services.NotFoundError("This calendar is not connected.")
+    calendar_sync.sync_connection(conn)
+    if conn.last_error:
+        flash(f"The update failed: {conn.last_error}", "error")
+    else:
+        flash("Your calendar is up to date.", "success")
+    return _back_to_calendar()
+
+
+@bp.post("/calendar/<provider>/disconnect")
+def disconnect_calendar(provider):
+    if calendar_sync.disconnect(g.user, provider):
+        flash(f'Disconnected. The "{calendar_sync.CALENDAR_NAME}" calendar was removed from '
+              "that account.", "success")
+    else:
+        # Not provider(): that refuses services whose credentials were since removed.
+        label = calendar_sync.label(provider)
+        flash(f'Disconnected, but the app could not delete the "{calendar_sync.CALENDAR_NAME}" '
+              f"calendar from your {label} account. Delete it yourself in {label}'s calendar "
+              "settings.", "error")
+    return _back_to_calendar()
 
 
 @bp.route("/courses/<int:course_id>/preferences", methods=["GET", "POST"])
