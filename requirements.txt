@@ -6,7 +6,7 @@ SQLAlchemy==2.1.1
 python-dotenv==1.2.4
 psycopg[binary]==3.3.6     # PostgreSQL driver
 gunicorn==23.0.0           # production web server (Linux hosting, e.g. Render)
-cryptography==46.0.3       # encrypts Google/Outlook calendar tokens at rest
+cryptography==51.0.1       # encrypts Google/Outlook calendar tokens at rest
 tzdata==2025.2             # time zone data for calendar sync (Windows has none built in)
 
 # Frontend (forms + CSRF protection)
