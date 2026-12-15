@@ -104,6 +104,30 @@
       <button class="button secondary" data-confirm="Make a new link? Calendars subscribed to the old link stop updating.">Make a new link</button></form>
   </div>
   <p class="muted" id="calendar-note"><small>Anyone with this link can see your teaching schedule, so keep it private, and make a new link if it leaks. Google can only reach the link when the app runs on a public address (e.g. the deployed site), not on 127.0.0.1.</small></p>
+  {% if calendar_accounts %}
+  <h3>Or connect your calendar account</h3>
+  <p class="muted">Changes appear within a minute instead of hours. The app adds a "Teaching schedule" calendar to your account and updates it whenever a schedule is published or one of your classes moves. It never reads or changes your other events.</p>
+  {% for a in calendar_accounts %}
+    {% set p, c = a.provider, a.connection %}
+    <div class="row">
+      <span><strong>{{ p.label }}</strong>
+        {% if c %} · connected{% if c.account %} as {{ c.account }}{% endif %}{% if c.last_synced_at %} · updated {{ c.last_synced_at.strftime('%Y-%m-%d %H:%M') }} UTC{% endif %}{% else %} · <span class="muted">not connected</span>{% endif %}</span>
+      <span class="form-actions">
+        {% if not c or c.needs_reconnect %}
+          <a class="button" href="{{ url_for('instructor.connect_calendar', provider=p.name) }}">{{ 'Connect again' if c else 'Connect ' ~ p.label }}</a>
+        {% else %}
+          <form method="post" action="{{ url_for('instructor.sync_calendar', provider=p.name) }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="button secondary">Update now</button></form>
+        {% endif %}
+        {% if c %}
+          <form method="post" action="{{ url_for('instructor.disconnect_calendar', provider=p.name) }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="button secondary" data-confirm="Disconnect {{ p.label }}? The Teaching schedule calendar is removed from that account.">Disconnect</button></form>
+        {% endif %}
+      </span>
+    </div>
+    {% if c and c.last_error %}<p class="muted" role="status"><small>Last update failed: {{ c.last_error }}</small></p>{% endif %}
+  {% endfor %}
+  {% endif %}
 </section>
 
 {% if my_requests %}

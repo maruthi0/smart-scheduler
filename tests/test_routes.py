@@ -1,8 +1,12 @@
 """Integration tests through the Flask test client (HTTP -> service -> DB)."""
 import io
 
+import pytest
+
 from app.backend import services
-from app.backend.models import DEFAULT_MAX_HOURS, ChangeRequest, Course, Room, Schedule, User
+from app.backend.models import (
+    DEFAULT_MAX_HOURS, ChangeRequest, Course, NoOverlap, Room, Schedule, User, db,
+)
 from tests.conftest import login
 
 
@@ -14,7 +18,7 @@ def test_home_redirects_to_login(client):
 
 def test_registration_is_removed(client, app):
     assert client.get("/register").status_code == 404
-    data = {"username": "amy", "password": "secret123", "role": "coordinator"}
+    data = {"username": "amy", "password": "secret1234", "role": "coordinator"}
     assert client.post("/register", data=data).status_code == 404
     assert User.query.count() == 0
     assert b"Register" not in client.get("/login").data
@@ -445,3 +449,68 @@ def test_forbidden_page_is_rendered(instructor_client):
 def test_calendar_link_with_nul_is_not_found(client, instructor):
     services.calendar_token(instructor)
     assert client.get("/calendar/abc%00def.ics").status_code == 404  # was a 500 on PostgreSQL
+
+
+def test_schedule_page_shows_broken_hard_constraints(coord_client, catalog):
+    draft = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    room = draft.sessions[0].room
+    services.import_rooms([{"name": room.name, "capacity": "1", "room_type": room.room_type}])
+    page = coord_client.get(f"/coordinator/schedules/{draft.id}").data
+    assert b"Hard constraints broken" in page and b"seats 1" in page
+    assert b"all hard constraints satisfied" not in page
+    resp = coord_client.post(f"/coordinator/schedules/{draft.id}/publish", follow_redirects=True)
+    assert b"Generate a new schedule" in resp.data
+
+
+def test_csv_upload_that_would_break_the_published_schedule_is_refused(coord_client, published):
+    room = published.sessions[0].room
+    response = coord_client.post("/coordinator/import", data={
+        "import_type": "rooms",
+        "file": (io.BytesIO(f"name,capacity,room_type\n{room.name},1,{room.room_type}\n"
+                            .encode()), "rooms.csv"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert response.status_code == 200 and b"would break the published" in response.data
+    assert Room.query.filter_by(name=room.name).one().capacity > 1
+
+
+def test_cli_import_that_would_break_the_published_schedule_is_refused(app, published, tmp_path):
+    room = published.sessions[0].room
+    path = tmp_path / "rooms.csv"
+    path.write_text(f"name,capacity,room_type\n{room.name},1,{room.room_type}\n", encoding="utf-8")
+    result = app.test_cli_runner().invoke(args=["import-rooms", str(path)])
+    assert result.exit_code != 0 and "would break the published" in result.output
+
+
+@pytest.mark.parametrize("decision", [None, "", "maybe", "ACCEPT"])
+def test_unclear_decision_leaves_the_request_pending(coord_client, published, instructor,
+                                                     decision):
+    request = services.create_change_request(instructor, "", "Could we swap rooms?")
+    data = {"response": "?"} if decision is None else {"decision": decision}
+    resp = coord_client.post(f"/coordinator/requests/{request.id}/respond", data=data,
+                             follow_redirects=True)
+    assert b"Choose Accept or Reject" in resp.data
+    assert db.session.get(ChangeRequest, request.id).status == "pending"
+
+
+def test_csv_upload_needs_a_file_and_a_type(coord_client):
+    resp = coord_client.post("/coordinator/import", data={"import_type": "rooms"},
+                             content_type="multipart/form-data", follow_redirects=True)
+    assert b"Choose a CSV file to import" in resp.data
+    resp = coord_client.post("/coordinator/import", data={
+        "import_type": "teachers", "file": (io.BytesIO(b"name\nx\n"), "x.csv"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert b"Choose what the CSV file contains" in resp.data
+
+
+def test_coordinator_removes_a_no_overlap_rule(coord_client, catalog):
+    rule = services.add_no_overlap(catalog["se"].id, catalog["ml"].id)
+    resp = coord_client.post(f"/coordinator/rules/{rule.id}/delete", follow_redirects=True)
+    assert b"Rule removed" in resp.data and NoOverlap.query.count() == 0
+
+
+def test_home_sends_instructors_to_their_dashboard(instructor_client):
+    assert instructor_client.get("/").headers["Location"].endswith("/instructor/")
+
+
+def test_home_sends_coordinators_to_their_dashboard(coord_client):
+    assert coord_client.get("/").headers["Location"].endswith("/coordinator/")

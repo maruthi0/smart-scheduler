@@ -124,10 +124,6 @@ class NoOverlap(db.Model):
 class CoursePreference(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     course_id = db.Column(db.Integer, db.ForeignKey("course.id"), unique=True, nullable=False)
-    # shortcut: retired and never read (hours live on Course), kept because existing databases
-    # have these as NOT NULL and there are no migrations; drop them once a migration runs.
-    lecture_hours = db.Column(db.Integer, nullable=False, default=0)
-    lab_hours = db.Column(db.Integer, nullable=False, default=0)
     midterms = db.Column(db.Integer, nullable=False, default=1)
     final_exam = db.Column(db.Boolean, nullable=False, default=True)
     venue_type = db.Column(db.String(20))
@@ -211,6 +207,27 @@ class Exam(db.Model):
     @property
     def label(self):
         return f"Midterm {self.number}" if self.kind == MIDTERM else "Final exam"
+
+
+class CalendarConnection(db.Model):
+    """An instructor's Google Calendar or Outlook account, linked over OAuth. The app writes
+    only to a calendar it created there. Tokens are stored encrypted (calendar_sync.py)."""
+    __table_args__ = (db.UniqueConstraint("user_id", "provider"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    provider = db.Column(db.String(20), nullable=False)  # "google" or "microsoft"
+    account = db.Column(db.String(255), nullable=False, default="")  # e.g. the email address
+    refresh_token = db.Column(db.Text, nullable=False)
+    access_token = db.Column(db.Text)
+    expires_at = db.Column(db.DateTime)  # UTC
+    calendar_id = db.Column(db.String(255))
+    events = db.Column(db.Text, nullable=False, default="{}")  # JSON {uid: {"id", "hash"}}
+    last_synced_at = db.Column(db.DateTime)  # UTC
+    last_error = db.Column(db.String(300))
+    needs_reconnect = db.Column(db.Boolean, nullable=False, default=False)
+
+    user = db.relationship("User")
 
 
 class Notification(db.Model):

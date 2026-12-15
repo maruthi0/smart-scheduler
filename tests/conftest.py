@@ -30,21 +30,21 @@ def client(app):
 
 @pytest.fixture
 def coordinator(app):
-    return services.register_user("coord", "secret123", COORDINATOR, "Coordinator")
+    return services.register_user("coord", "secret1234", COORDINATOR, "Coordinator")
 
 
 @pytest.fixture
 def instructor(app):
-    return services.register_user("smith", "secret123", INSTRUCTOR, "Dr. Smith")
+    return services.register_user("smith", "secret1234", INSTRUCTOR, "Dr. Smith")
 
 
 @pytest.fixture
 def other_instructor(app):
-    return services.register_user("jones", "secret123", INSTRUCTOR, "Dr. Jones")
+    return services.register_user("jones", "secret1234", INSTRUCTOR, "Dr. Jones")
 
 
 def login(client, username):
-    client.post("/login", data={"username": username, "password": "secret123"})
+    client.post("/login", data={"username": username, "password": "secret1234"})
     return client
 
 

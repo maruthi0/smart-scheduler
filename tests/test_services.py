@@ -4,11 +4,13 @@ from collections import Counter
 from datetime import date
 
 import pytest
+from sqlalchemy import create_engine, inspect, text
 
+from app import create_app
 from app.backend import services
 from app.backend.models import (
     ACCEPTED, ARCHIVED, COORDINATOR, DEFAULT_MAX_HOURS, DRAFT, FINAL, INSTRUCTOR, LOCKED_HASH,
-    MIDTERM, PUBLISHED, REJECTED, Course, Room, Schedule, ScheduledSession, User, db,
+    MIDTERM, PUBLISHED, REJECTED, Course, NoOverlap, Room, Schedule, ScheduledSession, User, db,
 )
 from app.backend.services import (
     ConflictError, NotFoundError, PermissionDenied, SchedulingError, ValidationError,
@@ -22,16 +24,17 @@ PREFS = {"midterms": 2, "final_exam": "on",
 # --- Users -----------------------------------------------------------------
 
 def test_register_and_authenticate(app):
-    user = services.register_user("amy", "password1", INSTRUCTOR, "Dr. Amy")
-    assert user.password_hash != "password1"
-    assert services.authenticate("amy", "password1") == user
+    user = services.register_user("amy", "password12", INSTRUCTOR, "Dr. Amy")
+    assert user.password_hash != "password12"
+    assert services.authenticate("amy", "password12") == user
     assert services.authenticate("amy", "wrong") is None
 
 
 @pytest.mark.parametrize("username,password,role,message", [
-    ("ab", "password1", INSTRUCTOR, "Username"),
+    ("ab", "password12", INSTRUCTOR, "Username"),
     ("amy", "123", INSTRUCTOR, "Password"),
-    ("amy", "password1", "admin", "role"),
+    ("amy", "x" * 129, INSTRUCTOR, "Password"),
+    ("amy", "password12", "admin", "role"),
 ])
 def test_register_rejects_bad_input(app, username, password, role, message):
     with pytest.raises(ValidationError, match=message):
@@ -40,7 +43,7 @@ def test_register_rejects_bad_input(app, username, password, role, message):
 
 def test_register_rejects_duplicate(app, instructor):
     with pytest.raises(ValidationError, match="taken"):
-        services.register_user("smith", "password1", COORDINATOR)
+        services.register_user("smith", "password12", COORDINATOR)
 
 
 # Found by fuzzing (tests/test_fuzz.py). SQLite stored these values, but PostgreSQL, the
@@ -48,15 +51,15 @@ def test_register_rejects_duplicate(app, instructor):
 
 def test_username_longer_than_its_column_is_rejected(app):
     with pytest.raises(ValidationError, match="at most 80"):
-        services.register_user("u" * 81, "password1", INSTRUCTOR)
-    assert services.register_user("u" * 80, "password1", INSTRUCTOR).username == "u" * 80
+        services.register_user("u" * 81, "password12", INSTRUCTOR)
+    assert services.register_user("u" * 80, "password12", INSTRUCTOR).username == "u" * 80
 
 
 def test_text_with_nul_character_is_rejected(app):
     with pytest.raises(ValidationError, match="invalid character"):
         services.create_room("Hall\x00A", 50, "lecture_hall")
     with pytest.raises(ValidationError, match="invalid character"):
-        services.register_user("smi\x00th", "password1", INSTRUCTOR)
+        services.register_user("smi\x00th", "password12", INSTRUCTOR)
 
 
 def test_course_code_length_is_checked_after_upper_casing(app):
@@ -145,17 +148,17 @@ def test_sync_accounts_creates_updates_and_locks(catalog, instructor, other_inst
     boss = services.authenticate("boss", "new-pass-2")
     assert boss.is_coordinator and boss.must_change_password
     # An existing account keeps the password its owner chose.
-    assert services.authenticate("smith", "secret123") == instructor
+    assert services.authenticate("smith", "secret1234") == instructor
     assert not instructor.must_change_password
     # Locked out, but the account and its courses are kept.
-    assert services.authenticate("jones", "secret123") is None
+    assert services.authenticate("jones", "secret1234") is None
     assert catalog["ml"].instructor == other_instructor
 
 
 def test_sync_accounts_can_reset_existing_passwords(app, instructor):
     services.sync_accounts(ACCOUNTS, reset_passwords=True)
     assert services.authenticate("smith", "new-pass-1") == instructor
-    assert services.authenticate("smith", "secret123") is None
+    assert services.authenticate("smith", "secret1234") is None
     assert instructor.must_change_password
 
 
@@ -174,14 +177,14 @@ def test_sync_accounts_restores_a_locked_account(app, instructor):
 def test_sync_accounts_rejects_bad_row_without_changes(app, instructor, override, message):
     with pytest.raises(ValidationError, match=message):
         services.sync_accounts([ACCOUNTS[1], {**ACCOUNTS[0], **override}])
-    assert services.authenticate("smith", "secret123") == instructor
+    assert services.authenticate("smith", "secret1234") == instructor
     assert User.query.count() == 1
 
 
 def test_sync_accounts_refuses_empty_list(app, instructor):
     with pytest.raises(ValidationError, match="no accounts"):
         services.sync_accounts([])
-    assert services.authenticate("smith", "secret123") == instructor
+    assert services.authenticate("smith", "secret1234") == instructor
 
 
 def test_load_accounts_command(app, instructor, tmp_path):
@@ -199,7 +202,7 @@ def test_load_accounts_command_reports_bad_file(app, instructor, tmp_path):
     path.write_text("username,password,full_name,role\nboss,short,The Boss,coordinator\n")
     result = app.test_cli_runner().invoke(args=["load-accounts", str(path)])
     assert result.exit_code != 0 and "Password must be" in result.output
-    assert services.authenticate("smith", "secret123") == instructor
+    assert services.authenticate("smith", "secret1234") == instructor
 
 
 def test_import_instructors_adds_and_updates_rows(app, tmp_path):
@@ -225,7 +228,7 @@ def test_import_instructors_keeps_existing_password_and_lock(app, instructor, ot
         {"username": "smith", "password": "file-pass-1", "full_name": "Dr. Smith", "max_hours": "9"},
         {"username": "jones", "password": "file-pass-2", "full_name": "", "max_hours": ""},
     ])
-    assert services.authenticate("smith", "secret123") == instructor
+    assert services.authenticate("smith", "secret1234") == instructor
     assert not instructor.must_change_password and instructor.max_hours == 9
     assert other_instructor.is_locked
     assert services.authenticate("jones", "file-pass-2") is None
@@ -385,6 +388,35 @@ def test_preference_hours_do_not_change_generated_session_count(catalog, instruc
     schedule = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
     assert sum(session.course_id == catalog["se"].id and session.kind == "lecture"
                for session in schedule.sessions) == catalog["se"].lecture_hours
+
+
+def test_upgrade_drops_retired_preference_hour_columns(tmp_path):
+    # Databases from before Sprint 3 have these columns as NOT NULL with no database default;
+    # left in place, every new preference row would fail to insert.
+    url = f"sqlite:///{(tmp_path / 'old.db').as_posix()}"
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE course_preference (id INTEGER PRIMARY KEY, "
+            "course_id INTEGER NOT NULL UNIQUE REFERENCES course(id), "
+            "lecture_hours INTEGER NOT NULL, lab_hours INTEGER NOT NULL, "
+            "midterms INTEGER NOT NULL, final_exam BOOLEAN NOT NULL, venue_type VARCHAR(20), "
+            "preferred_days VARCHAR(20), preferred_period VARCHAR(10) NOT NULL, "
+            "updated_at DATETIME)"))
+    engine.dispose()
+
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": url, "SECRET_KEY": "test"})
+    with app.app_context():
+        try:
+            columns = {c["name"] for c in inspect(db.engine).get_columns("course_preference")}
+            assert not {"lecture_hours", "lab_hours"} & columns
+            smith = services.register_user("smith", "secret1234", INSTRUCTOR)
+            course = services.create_course("CS1", "T", 10, 1, 0, smith.id)
+            assert services.save_preference(smith, course.id, PREFS).midterms == 2
+        finally:
+            db.session.remove()
+            db.drop_all()
+            db.engine.dispose()
 
 
 def test_instructor_cannot_set_preferences_for_others_course(catalog, instructor):
@@ -643,7 +675,7 @@ def test_calendar_link_only_works_for_active_instructors(instructor, coordinator
     token = services.calendar_token(instructor)
     with pytest.raises(NotFoundError):
         services.calendar_owner(services.calendar_token(coordinator))
-    services.sync_accounts([{"username": "coord", "password": "secret123", "role": COORDINATOR}])
+    services.sync_accounts([{"username": "coord", "password": "secret1234", "role": COORDINATOR}])
     with pytest.raises(NotFoundError):  # smith is now locked
         services.calendar_owner(token)
 
@@ -810,3 +842,208 @@ def test_course_import_rejects_nul_in_instructor_username(catalog):
            "lab_hours": "0", "instructor_username": "smi\x00th"}
     with pytest.raises(ValidationError, match="invalid character"):
         services.import_courses([row])
+
+
+# --- Edits after a schedule exists (found in the Sprint 3 bug hunt) -----------------------------
+
+def _move_to_free_slot(schedule, session):
+    for day in range(len(services.DAYS)):
+        for hour in services.HOURS:
+            if (day, hour) != (session.day, session.hour):
+                try:
+                    return services.move_session(schedule.id, session.id, session.room_id,
+                                                 day, hour)
+                except (ConflictError, ValidationError):
+                    continue
+    raise AssertionError("no free slot")
+
+
+def _put_beside(schedule, session, other):
+    """Move `session` to the time of `other`, in any room that allows it."""
+    for room in Room.query.order_by(Room.id):
+        try:
+            return services.move_session(schedule.id, session.id, room.id, other.day, other.hour)
+        except ConflictError:
+            continue
+    raise AssertionError("no room free at that time")
+
+
+def _midterms(schedule, course):
+    return sorted((e.id, e.date, e.hour) for e in schedule.exams
+                  if e.kind == MIDTERM and e.course_id == course.id)
+
+
+def test_moving_a_class_leaves_other_courses_midterms_alone(published, catalog,
+                                                            other_instructor):
+    before = _midterms(published, catalog["ml"])
+    # Dr. Jones plans next semester; the published one must not pick this up.
+    services.save_preference(other_instructor, catalog["ml"].id, {**PREFS, "midterms": 3})
+    _move_to_free_slot(published, next(s for s in published.sessions
+                                       if s.course_id == catalog["se"].id))
+    assert _midterms(published, catalog["ml"]) == before
+
+
+def test_moved_course_keeps_its_midterm_count_and_events(published, catalog, instructor):
+    before = _midterms(published, catalog["se"])
+    services.save_preference(instructor, catalog["se"].id, {**PREFS, "midterms": 4})
+    _move_to_free_slot(published, next(s for s in published.sessions
+                                       if s.course_id == catalog["se"].id))
+    after = _midterms(published, catalog["se"])
+    assert [e[0] for e in after] == [e[0] for e in before]  # same exams, so same calendar UIDs
+
+
+def test_fresh_schedules_break_no_hard_constraint(published):
+    assert services.hard_problems(published) == []
+
+
+def test_reassigning_a_course_cannot_double_book_an_instructor(published, catalog, instructor,
+                                                               other_instructor):
+    smith_class = next(s for s in published.sessions if s.course.instructor_id == instructor.id)
+    ml_lecture = next(s for s in published.sessions
+                      if s.course_id == catalog["ml"].id and s.kind == "lecture")
+    _put_beside(published, ml_lecture, smith_class)  # fine while Dr. Jones teaches it
+    with pytest.raises(ConflictError, match="already teaches"):
+        services.assign_instructor(catalog["ml"].id, instructor.id)
+    assert db.session.get(Course, catalog["ml"].id).instructor == other_instructor
+
+
+def test_reassigning_a_course_respects_the_new_instructors_unavailability(published, catalog,
+                                                                          instructor):
+    ml = next(s for s in published.sessions if s.course_id == catalog["ml"].id)
+    services.save_unavailability(instructor, [f"{ml.day}-{ml.hour}"])
+    with pytest.raises(ConflictError, match="unavailable"):
+        services.assign_instructor(catalog["ml"].id, instructor.id)
+
+
+def test_reassigning_without_clashes_still_works(published, catalog, instructor):
+    assert services.assign_instructor(catalog["se"].id, None).instructor is None
+
+
+def test_room_import_cannot_shrink_a_room_the_published_schedule_uses(published):
+    room = published.sessions[0].room
+    with pytest.raises(ConflictError, match="seats 1"):
+        services.import_rooms([{"name": room.name, "capacity": "1", "room_type": room.room_type}])
+    assert db.session.get(Room, room.id).capacity > 1
+
+
+def test_room_import_cannot_turn_a_used_lecture_room_into_a_lab(published):
+    room = next(s.room for s in published.sessions if s.kind == "lecture")
+    with pytest.raises(ConflictError, match="lab room"):
+        services.import_rooms([{"name": room.name, "capacity": "500", "room_type": "lab"}])
+
+
+def test_room_import_still_updates_rooms(published):
+    services.create_room("Spare", 10, "small_room")
+    services.import_rooms([{"name": "Spare", "capacity": "25", "room_type": "theater"}])
+    room = Room.query.filter_by(name="Spare").one()
+    assert (room.capacity, room.room_type) == (25, "theater")
+
+
+def test_course_import_cannot_outgrow_the_published_rooms(published, catalog):
+    with pytest.raises(ConflictError, match="students"):
+        services.import_courses([{"code": "CS5551", "title": "Software Engineering",
+                                  "enrollment": "2000", "lecture_hours": "2", "lab_hours": "0",
+                                  "instructor_username": "smith"}])
+    assert db.session.get(Course, catalog["se"].id).enrollment == 60
+
+
+def test_no_overlap_rule_cannot_contradict_the_published_schedule(published, catalog, instructor):
+    smith_class = next(s for s in published.sessions if s.course_id == catalog["se"].id)
+    ml_lecture = next(s for s in published.sessions
+                      if s.course_id == catalog["ml"].id and s.kind == "lecture")
+    _put_beside(published, ml_lecture, smith_class)
+    with pytest.raises(ConflictError, match="must not overlap"):
+        services.add_no_overlap(catalog["se"].id, catalog["ml"].id)
+    assert NoOverlap.query.count() == 0
+
+
+def test_a_draft_that_no_longer_fits_cannot_be_published(catalog):
+    draft = services.generate_schedule("Fall 2026", "2026-08-24", "2026-12-11")
+    room = draft.sessions[0].room
+    services.import_rooms([{"name": room.name, "capacity": "1", "room_type": room.room_type}])
+    assert services.hard_problems(draft)
+    with pytest.raises(ConflictError, match="Generate a new schedule"):
+        services.publish_schedule(draft.id)
+    assert draft.status == DRAFT
+
+
+def test_instructor_import_does_not_check_passwords_it_keeps(app, instructor):
+    services.import_instructors([{"username": "smith", "password": "old-6", "full_name": "",
+                                  "max_hours": "8"}])
+    assert services.authenticate("smith", "secret1234") == instructor
+    with pytest.raises(ValidationError, match="Password"):  # a new account still needs one
+        services.import_instructors([{"username": "newbie", "password": "old-6",
+                                      "full_name": "", "max_hours": ""}])
+
+
+# --- Coverage gaps (Sprint 3 bug hunt) ----------------------------------------------------------
+
+def test_long_calendar_lines_are_folded(published, catalog, instructor):
+    title = "Software Engineering für Fortgeschrittene, " * 3  # 129 characters, some 2 bytes
+    catalog["se"].title = title[:120]
+    db.session.commit()
+    ics = services.instructor_calendar(instructor, published)
+    assert all(len(line.encode("utf-8")) <= 75 for line in ics.split("\r\n"))
+    unfolded = ics.replace("\r\n ", "")
+    assert f"DESCRIPTION:{services._ics_text(title[:120])}\r\n" in unfolded
+
+
+def test_ics_fold_never_splits_a_character():
+    line = "SUMMARY:" + "€" * 40  # 3 bytes each
+    parts = services._ics_fold(line).split("\r\n ")
+    assert "".join(parts) == line
+    assert all(len(p.encode("utf-8")) <= 74 for p in parts[1:])
+
+
+@pytest.mark.parametrize("importer,rows,message", [
+    ("import_instructors", [{"username": "amy", "password": "long-enough-1"}] * 2, "amy appears"),
+    ("import_rooms", [{"name": "R1", "capacity": "10", "room_type": "lab"}] * 2, "R1 appears"),
+    ("import_courses", [{"code": "cs1", "title": "T", "enrollment": "5", "lecture_hours": "1"}] * 2,
+     "CS1 appears"),
+])
+def test_import_files_reject_repeated_rows(app, importer, rows, message):
+    with pytest.raises(ValidationError, match=message):
+        getattr(services, importer)(rows)
+
+
+def test_instructor_import_refuses_a_coordinator_account(coordinator):
+    with pytest.raises(ValidationError, match="coord is not an instructor"):
+        services.import_instructors([{"username": "coord", "password": "long-enough-1"}])
+
+
+def test_course_import_without_an_instructor(app):
+    [course] = services.import_courses([{"code": "cs1", "title": "T", "enrollment": "5",
+                                         "lecture_hours": "1", "instructor_username": ""}])
+    assert course.instructor is None
+
+
+def test_course_import_updates_courses_in_the_published_schedule(published, catalog):
+    services.import_courses([{"code": "CS5551", "title": "Software Engineering II",
+                              "enrollment": "60", "lecture_hours": "2", "lab_hours": "0",
+                              "instructor_username": "smith"}])
+    assert db.session.get(Course, catalog["se"].id).title == "Software Engineering II"
+
+
+def test_change_request_about_an_old_schedules_session(published, instructor):
+    old = next(s for s in published.sessions if s.course.instructor_id == instructor.id)
+    draft = services.generate_schedule("Spring 2027", "2027-01-18", "2027-05-07")
+    services.publish_schedule(draft.id)
+    with pytest.raises(NotFoundError, match="not in the published schedule"):
+        services.create_change_request(instructor, old.id, "Move this?")
+
+
+def test_negative_ids_are_rejected(published):
+    with pytest.raises(ValidationError, match="Room must be at least 0"):
+        services.move_session(published.id, published.sessions[0].id, "-1", 0, 8)
+
+
+def test_dates_can_be_passed_as_dates(catalog):
+    schedule = services.generate_schedule("Fall 2026", date(2026, 8, 24), date(2026, 12, 11))
+    assert schedule.start_date == date(2026, 8, 24)
+
+
+def test_cli_instructor_import_reports_a_bad_file(app, tmp_path):
+    path = tmp_path / "instructors.csv"
+    path.write_text("username,password,full_name,max_hours\nnewbie,short,,\n", encoding="utf-8")
+    result = app.test_cli_runner().invoke(args=["import-instructors", str(path)])
+    assert result.exit_code != 0 and "Password must be" in result.output

@@ -90,12 +90,18 @@ def _date(value, name):
 
 # --- Users -----------------------------------------------------------------
 
-def _valid_account(username, password, role):
+def _check_password(password):
+    low, high = PASSWORD_LENGTHS
+    if not low <= len(password or "") <= high:
+        raise ValidationError(f"Password must be {low} to {high} characters long.")
+
+
+def _valid_account(username, password, role, check_password=True):
     username = _text(username, "Username", 80, required=False)  # 80 = User.username column
     if len(username) < 3:
         raise ValidationError("Username must be at least 3 characters.")
-    if len(password or "") < 6:
-        raise ValidationError("Password must be at least 6 characters.")
+    if check_password:
+        _check_password(password)
     if role not in ROLES:
         raise ValidationError("Choose a valid role.")
     return username
@@ -214,7 +220,8 @@ def import_instructors(rows):
     usernames = set()
     users = []
     for row in rows:
-        username = _valid_account(row.get("username"), row.get("password"), INSTRUCTOR)
+        # An existing account keeps its own password, so the file's is only checked for new ones.
+        username = _valid_account(row.get("username"), None, INSTRUCTOR, check_password=False)
         if username in usernames:
             raise ValidationError(f"Username {username} appears more than once.")
         usernames.add(username)
@@ -224,6 +231,8 @@ def import_instructors(rows):
         user = User.query.filter_by(username=username).first()
         if user is not None and user.role != INSTRUCTOR:
             raise ValidationError(f"{username} is not an instructor.")
+        if user is None:
+            _check_password(row.get("password"))
         users.append((user, username, row.get("password"), full_name, max_hours))
     for user, username, password, full_name, max_hours in users:
         if user is None:  # existing accounts keep their own password and lock, as in load-accounts
@@ -254,6 +263,7 @@ def import_rooms(rows):
             raise ValidationError("Choose a valid room type.")
         room = Room.query.filter_by(name=name).first()
         rooms.append((room, name, capacity, room_type))
+    guard = _published_guard()
     for room, name, capacity, room_type in rooms:
         if room is None:
             room = Room(name=name, capacity=capacity, room_type=room_type)
@@ -261,7 +271,7 @@ def import_rooms(rows):
         else:
             room.capacity = capacity
             room.room_type = room_type
-    db.session.commit()
+    _commit_guarded(guard)
     return [Room.query.filter_by(name=name).one() for _, name, *_ in rooms]
 
 
@@ -288,6 +298,8 @@ def import_courses(rows):
                 raise ValidationError(f"{username} is not an instructor.")
         course = Course.query.filter_by(code=code).first()
         courses.append((course, code, title, enrollment, lecture_hours, lab_hours, instructor))
+    guard = _published_guard()
+    affected = {c.instructor_id for c, *_ in courses if c is not None}
     for course, code, title, enrollment, lecture_hours, lab_hours, instructor in courses:
         if course is None:
             course = Course(code=code)
@@ -297,8 +309,31 @@ def import_courses(rows):
         course.lecture_hours = lecture_hours
         course.lab_hours = lab_hours
         course.instructor = instructor
-    db.session.commit()
+    _commit_guarded(guard)
+    if guard[0] is not None:  # titles and instructors show in linked calendars
+        _sync_calendars(affected | {i.id for *_, i in courses if i is not None})
     return [Course.query.filter_by(code=code).one() for _, code, *_ in courses]
+
+
+def _published_guard():
+    """Call before an edit that could break the published schedule; pass the result to
+    _commit_guarded. Problems that were already there do not block the edit."""
+    schedule = published_schedule()
+    return schedule, set(hard_problems(schedule)) if schedule else set()
+
+
+def _commit_guarded(guard):
+    """Commit, unless the edit breaks a hard constraint in the published schedule."""
+    schedule, before = guard
+    if schedule is not None:
+        db.session.flush()
+        new = [p for p in hard_problems(schedule) if p not in before]
+        if new:
+            db.session.rollback()
+            raise ConflictError([f"This would break the published {schedule.semester} "
+                                 f"schedule: {p}" for p in new[:5]]
+                                + ([f"…and {len(new) - 5} more"] if len(new) > 5 else []))
+    db.session.commit()
 
 
 def instructors():
@@ -374,8 +409,13 @@ def create_course(code, title, enrollment, lecture_hours=3, lab_hours=0, instruc
 
 def assign_instructor(course_id, instructor_id):
     course = _get(Course, course_id)
+    previous = course.instructor_id
+    guard = _published_guard()
     course.instructor = _instructor_or_none(instructor_id)
-    db.session.commit()
+    _commit_guarded(guard)  # the new instructor may teach or be unavailable at those times
+    schedule = guard[0]
+    if schedule and any(s.course_id == course.id for s in schedule.sessions):
+        _sync_calendars([previous, course.instructor_id])  # the class moves between calendars
     return course
 
 
@@ -404,9 +444,10 @@ def add_no_overlap(course_a_id, course_b_id):
     low, high = sorted((a.id, b.id))
     if NoOverlap.query.filter_by(course_a_id=low, course_b_id=high).first():
         raise ValidationError(f"{a.code} and {b.code} are already marked as no-overlap.")
+    guard = _published_guard()
     rule = NoOverlap(course_a_id=low, course_b_id=high)
     db.session.add(rule)
-    db.session.commit()
+    _commit_guarded(guard)  # the two courses may already share a slot
     return rule
 
 
@@ -549,9 +590,8 @@ def _first_date(schedule, day):
 
 
 def _class_meetings(schedule, course):
-    """Every (date, hour, session) the course meets in the semester, in time order.
-    Midterms use lectures, or labs for a course without lectures."""
-    kind = "lecture" if course.lecture_hours else "lab"
+    """Every (date, hour, session) the course meets in the semester, in time order."""
+    kind = _meeting_kind(schedule, course)
     meetings = []
     for s in schedule.sessions:
         if s.course_id == course.id and s.kind == kind:
@@ -562,13 +602,18 @@ def _class_meetings(schedule, course):
     return sorted(meetings, key=lambda m: (m[0], m[1]))
 
 
-def _schedule_midterms(schedule):
+def _schedule_midterms(schedule, moved_course=None):
     """Hold each midterm in one of the course's own class meetings, spread evenly over the
-    semester. The class timetable is clash-free, so these exams cannot clash either."""
-    for exam in [e for e in schedule.exams if e.kind == MIDTERM]:
-        schedule.exams.remove(exam)
-    for course in _schedule_courses(schedule):
-        count = _exam_plan(course)[0]
+    semester. The class timetable is clash-free, so these exams cannot clash either.
+
+    On generation every course gets the midterms its instructor asked for. After one of a
+    course's classes moves (moved_course), only that course's midterms follow it, and they
+    keep their number: preferences edited since then are for the next schedule."""
+    for course in [moved_course] if moved_course else _schedule_courses(schedule):
+        existing = sorted((e for e in schedule.exams
+                           if e.kind == MIDTERM and e.course_id == course.id),
+                          key=lambda e: e.number)
+        count = len(existing) if moved_course else _exam_plan(course)[0]
         if not count:
             continue
         meetings = _class_meetings(schedule, course)
@@ -577,9 +622,13 @@ def _schedule_midterms(schedule):
                                   f"semester, too few for {count} midterm(s).")
         for number in range(1, count + 1):
             day, hour, session = meetings[number * len(meetings) // (count + 1)]
-            schedule.exams.append(Exam(course_id=course.id, room_id=session.room_id,
-                                       kind=MIDTERM, number=number, date=day, hour=hour,
-                                       hours=1))
+            if moved_course:  # updated in place, so calendars keep the same event
+                exam = existing[number - 1]
+                exam.room_id, exam.date, exam.hour = session.room_id, day, hour
+            else:
+                schedule.exams.append(Exam(course_id=course.id, room_id=session.room_id,
+                                           kind=MIDTERM, number=number, date=day, hour=hour,
+                                           hours=1))
 
 
 def finals_week(schedule):
@@ -635,6 +684,37 @@ def _timetable(schedule, exclude_id=None):
     return timetable
 
 
+def _meeting_kind(schedule, course):
+    """Midterms and finals use lectures, or labs for a course without lectures in this
+    schedule (the course's hours may have changed since it was generated)."""
+    kinds = {s.kind for s in schedule.sessions if s.course_id == course.id}
+    return "lecture" if "lecture" in kinds or not kinds else "lab"
+
+
+def hard_problems(schedule):
+    """Every hard constraint the schedule breaks with today's rooms, courses, rules and
+    instructors. Empty when it is generated; later edits elsewhere can break it."""
+    problems = []
+    classes = scheduler.Timetable(_no_overlap_pairs())
+    for s in sorted(schedule.sessions, key=lambda s: s.id):
+        p = _placement(s)
+        problems += [f"{s.course.code} {s.kind} at {scheduler.slot_label(s.day, s.hour)}: {r}"
+                     for r in classes.hard_violations(p.session, p.room, p.day, p.hour)]
+        classes.add(p)
+    monday = finals_week(schedule)
+    finals = scheduler.Timetable(_no_overlap_pairs())
+    for e in sorted((e for e in schedule.exams if e.kind == FINAL), key=lambda e: e.id):
+        spec = _session_spec(e.course, _meeting_kind(schedule, e.course), e.id)
+        spec = dataclasses.replace(spec, unavailable=frozenset(
+            (day, start) for day, hour in spec.unavailable for start in FINAL_EXAM_STARTS
+            if start <= hour < start + FINAL_EXAM_HOURS))
+        day = (e.date - monday).days
+        problems += [f"{e.course.code} final exam on {e.date}: {r}"
+                     for r in finals.hard_violations(spec, _room_spec(e.room), day, e.hour)]
+        finals.add(scheduler.Placement(spec, _room_spec(e.room), day, e.hour))
+    return problems
+
+
 def soft_report(schedule):
     """{session id: [unmet preference, ...]} for the given schedule."""
     report = scheduler.evaluate_soft(_timetable(schedule))
@@ -658,12 +738,14 @@ def move_session(schedule_id, session_id, room_id, day, hour):
     session.room, session.day, session.hour = room, day, hour
     db.session.flush()
     try:
-        _schedule_midterms(schedule)  # midterms follow their class meetings
+        _schedule_midterms(schedule, session.course)  # its midterms follow their meetings
     except ValidationError:
         db.session.rollback()
         raise
     schedule.soft_penalty = sum(len(r) for r in soft_report(schedule).values())
     db.session.commit()
+    if schedule.status == PUBLISHED:
+        _sync_calendars([session.course.instructor_id])
     return session
 
 
@@ -671,6 +753,9 @@ def publish_schedule(schedule_id):
     schedule = _get(Schedule, schedule_id)
     if schedule.status == PUBLISHED:
         return schedule
+    problems = hard_problems(schedule)
+    if problems:  # rooms, courses or instructors changed since it was generated
+        raise ConflictError(["Generate a new schedule: this one no longer fits"] + problems[:5])
     for other in Schedule.query.filter_by(status=PUBLISHED):
         other.status = ARCHIVED
     schedule.status = PUBLISHED
@@ -678,6 +763,7 @@ def publish_schedule(schedule_id):
             f"The {schedule.semester} schedule was published. "
             "See your classes and exam dates below.")
     db.session.commit()
+    _sync_calendars(u.id for u in instructors())
     return schedule
 
 
@@ -760,6 +846,62 @@ def _ics_text(value):
             .replace("\r", "").replace("\n", "\\n"))
 
 
+@dataclasses.dataclass(frozen=True)
+class CalendarEvent:
+    """One calendar entry, in the shape every export needs (.ics, Google, Outlook).
+    Times are local wall-clock times; weekly events repeat until `until`, except `skipped`."""
+    uid: str
+    start: datetime
+    end: datetime
+    summary: str
+    location: str
+    description: str
+    until: date | None = None
+    skipped: tuple = ()
+
+
+def _ics_fold(line):
+    """RFC 5545 3.1: a line longer than 75 octets continues on the next line, which starts
+    with a space. Splits fall between characters, never inside a UTF-8 sequence."""
+    parts, current, size = [], "", 0
+    for char in line:
+        width = len(char.encode("utf-8"))
+        if size + width > (75 if not parts else 74):  # 74 + the leading space
+            parts.append(current)
+            current, size = "", 0
+        current += char
+        size += width
+    parts.append(current)
+    return "\r\n ".join(parts)
+
+
+def calendar_events(instructor, schedule):
+    """The instructor's weekly sessions and exams in the semester, as CalendarEvents."""
+    if schedule is None:
+        return []
+    events = []
+    exams = instructor_exams(instructor, schedule)
+    for s in instructor_sessions(instructor, schedule):
+        start = datetime.combine(_first_date(schedule, s.day), time(s.hour))
+        # A midterm replaces that week's class, so the class is left out of that day.
+        skipped = tuple(sorted(datetime.combine(e.date, time(s.hour)) for e in exams
+                               if e.kind == MIDTERM and e.course_id == s.course_id
+                               and e.date.weekday() == s.day and e.hour == s.hour))
+        events.append(CalendarEvent(
+            uid=f"session-{s.id}-schedule-{schedule.id}@cs5551-scheduler",
+            start=start, end=start + timedelta(hours=1),
+            summary=f"{s.course.code} {s.kind.title()}", location=s.room.name,
+            description=s.course.title, until=schedule.end_date, skipped=skipped))
+    for e in exams:
+        start = datetime.combine(e.date, time(e.hour))
+        events.append(CalendarEvent(
+            uid=f"exam-{e.id}-schedule-{schedule.id}@cs5551-scheduler",
+            start=start, end=start + timedelta(hours=e.hours),
+            summary=f"{e.course.code} {e.label}", location=e.room.name,
+            description=e.course.title))
+    return events
+
+
 def instructor_calendar(instructor, schedule):
     """iCalendar (.ics) of the instructor's weekly sessions and exams for the semester.
 
@@ -771,45 +913,28 @@ def instructor_calendar(instructor, schedule):
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CS5551 Scheduler//EN",
              "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_ics_text(name)}",
              "X-PUBLISHED-TTL:PT1H", "REFRESH-INTERVAL;VALUE=DURATION:PT1H"]
-    if schedule is None:
-        return "\r\n".join(lines + ["END:VCALENDAR"]) + "\r\n"
-    until = schedule.end_date.strftime("%Y%m%dT235959")
-    exams = instructor_exams(instructor, schedule)
-    for s in instructor_sessions(instructor, schedule):
-        start = datetime.combine(_first_date(schedule, s.day), time(s.hour))
-        end = start + timedelta(hours=1)
-        # A midterm replaces that week's class, so the class is left out of that day.
-        skipped = [f"EXDATE:{e.date:%Y%m%d}T{s.hour:02d}0000" for e in exams
-                   if e.kind == MIDTERM and e.course_id == s.course_id
-                   and e.date.weekday() == s.day and e.hour == s.hour]
+    for e in calendar_events(instructor, schedule):
         lines += [
             "BEGIN:VEVENT",
-            f"UID:session-{s.id}-schedule-{schedule.id}@cs5551-scheduler",
+            f"UID:{e.uid}",
             f"DTSTAMP:{stamp}",
-            f"DTSTART:{start:%Y%m%dT%H%M%S}",
-            f"DTEND:{end:%Y%m%dT%H%M%S}",
-            f"RRULE:FREQ=WEEKLY;UNTIL={until}",
-            *skipped,
-            f"SUMMARY:{_ics_text(s.course.code)} {s.kind.title()}",
-            f"LOCATION:{_ics_text(s.room.name)}",
-            f"DESCRIPTION:{_ics_text(s.course.title)}",
-            "END:VEVENT",
-        ]
-    for e in exams:
-        start = datetime.combine(e.date, time(e.hour))
-        lines += [
-            "BEGIN:VEVENT",
-            f"UID:exam-{e.id}-schedule-{schedule.id}@cs5551-scheduler",
-            f"DTSTAMP:{stamp}",
-            f"DTSTART:{start:%Y%m%dT%H%M%S}",
-            f"DTEND:{start + timedelta(hours=e.hours):%Y%m%dT%H%M%S}",
-            f"SUMMARY:{_ics_text(e.course.code)} {e.label}",
-            f"LOCATION:{_ics_text(e.room.name)}",
-            f"DESCRIPTION:{_ics_text(e.course.title)}",
+            f"DTSTART:{e.start:%Y%m%dT%H%M%S}",
+            f"DTEND:{e.end:%Y%m%dT%H%M%S}",
+            *([f"RRULE:FREQ=WEEKLY;UNTIL={e.until:%Y%m%d}T235959"] if e.until else []),
+            *[f"EXDATE:{d:%Y%m%dT%H%M%S}" for d in e.skipped],
+            f"SUMMARY:{_ics_text(e.summary)}",
+            f"LOCATION:{_ics_text(e.location)}",
+            f"DESCRIPTION:{_ics_text(e.description)}",
             "END:VEVENT",
         ]
     lines.append("END:VCALENDAR")
-    return "\r\n".join(lines) + "\r\n"
+    return "\r\n".join(_ics_fold(line) for line in lines) + "\r\n"
+
+
+def _sync_calendars(user_ids):
+    """Push the published schedule to these users' linked Google/Outlook calendars."""
+    from . import calendar_sync  # it imports this module, so not at the top
+    calendar_sync.schedule_sync(user_ids)
 
 
 def calendar_token(user, reset=False):

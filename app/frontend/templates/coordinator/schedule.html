@@ -8,7 +8,7 @@
       <h1>{{ schedule.semester }} <span class="badge {{ schedule.status }}">{{ schedule.status }}</span></h1>
       <p class="muted"><span class="mono">{{ schedule.start_date }} → {{ schedule.end_date }}</span> ·
         {{ schedule.sessions|length }} sessions ·
-        all hard constraints satisfied ·
+        {% if problems %}<strong>{{ problems|length }} hard constraint{{ 's' if problems|length != 1 }} broken</strong>{% else %}all hard constraints satisfied{% endif %} ·
         <strong>{{ schedule.soft_penalty }}</strong> unmet instructor preference{{ 's' if schedule.soft_penalty != 1 }}</p>
     </div>
     <div class="actions">
@@ -22,6 +22,13 @@
 </div>
 {% endblock %}
 {% block content %}
+{% if problems %}
+<section class="card" role="alert">
+  <h2>Hard constraints broken</h2>
+  <p class="muted">Rooms, courses, rules or instructors changed after this schedule was generated.{% if schedule.status != 'published' %} It cannot be published; generate a new schedule.{% else %} Move the sessions below, or generate and publish a new schedule.{% endif %}</p>
+  <ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 <section class="card">
   {{ timetable(grid, days, hours, soft=soft) }}
   <p class="muted legend"><span><span class="session lecture"></span>Lecture</span> <span><span class="session lab"></span>Lab</span> <span><span class="mark">!</span>&nbsp;Unmet preference (hover a session for details)</span></p>
